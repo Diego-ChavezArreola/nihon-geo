@@ -1,0 +1,50 @@
+{
+  "name": "nihon-geo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "data:map": "bash scripts/build-map.sh",
+    "data:meta": "node scripts/build-data.mjs",
+    "data:landmarks": "node scripts/fetch-landmarks.mjs",
+    "data:landmarks:build": "node scripts/build-landmarks.mjs",
+    "data:wiki": "node scripts/fetch-muni-wiki.mjs",
+    "data:media": "node scripts/fetch-media.mjs",
+    "data:audio": "node scripts/fetch-audio.mjs"
+  },
+  "devDependencies": {
+    "@types/d3-geo": "^3.1.1",
+    "@types/d3-interpolate": "^3.0.4",
+    "@types/d3-selection": "^3.0.13",
+    "@types/d3-transition": "^3.0.9",
+    "@types/d3-zoom": "^3.0.9",
+    "@types/earcut": "^3.0.0",
+    "@types/geojson": "^7946.0.16",
+    "@types/topojson-client": "^3.1.5",
+    "@types/topojson-specification": "^1.0.5",
+    "mapshaper": "^0.8.14",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0",
+    "xlsx": "^0.18.5"
+  },
+  "dependencies": {
+    "@fontsource/dotgothic16": "^5.3.1",
+    "@fontsource/lexend-deca": "^5.3.0",
+    "@fontsource/m-plus-rounded-1c": "^5.3.0",
+    "@fontsource/noto-sans-jp": "^5.3.1",
+    "@fontsource/roboto-mono": "^5.3.0",
+    "@fontsource/zen-kaku-gothic-new": "^5.3.1",
+    "@fontsource/zen-maru-gothic": "^5.3.1",
+    "d3-geo": "^3.1.2",
+    "d3-interpolate": "^3.0.2",
+    "d3-selection": "^3.0.1",
+    "d3-transition": "^3.0.2",
+    "d3-zoom": "^3.0.1",
+    "earcut": "^3.2.4",
+    "topojson-client": "^3.1.0",
+    "wanakana": "^5.3.1"
+  }
+}

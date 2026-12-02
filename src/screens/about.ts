@@ -1,0 +1,44 @@
+import { h, type Screen } from '../ui';
+import { icon } from '../icons';
+
+export function aboutScreen(): Screen {
+  const el = h(`<section class="about">
+    <h2>日本<span>geo</span> について</h2>
+    <p class="lead">日本の都道府県・市区町村・ランドマークを、地図の上で記憶だけで答えるゲーム。デザインとサウンドは <a href="https://github.com/monkeytypegame/monkeytype" target="_blank" rel="noopener">monkeytype</a> から大きな影響を受けています。</p>
+    <div class="about-grid">
+      <div><h4>${icon('mouse')}遊び方</h4>
+        <ul>
+          <li><b>クリック</b>：表示された名前の場所を地図でクリック。</li>
+          <li><b>読み方</b>：地図で場所を選び、読み方をローマ字で入力して <kbd>enter</kbd>。ひらがなへは自前で変換するので、IME の予測変換には頼れません。</li>
+          <li><b>かんたん</b>：答えた場所は緑・赤で塗られたまま。塗った場所をクリックすると名前が見える。</li>
+          <li><b>むずかしい</b>：塗りつぶしは少しで消える。</li>
+          <li><b>学習</b>：テストなしで自由に見て覚えるモード（自由探索でも <kbd>l</kbd> で切り替え）。左の学習リストか地図で好きな場所を開き、カードの記憶メモ（お絵かき・形／旗／写真のスタンプ・メモ）で覚え方を残す。覚えたらチェック（<kbd>enter</kbd> で覚えた→次、<kbd>↑</kbd><kbd>↓</kbd> で前後）、仕上げにリストからテスト。</li>
+          <li><b>自由探索</b>：都道府県・市区町村の境界を切り替えて、クリックで名前や解説、ランドマークを見る。</li>
+        </ul></div>
+      <div><h4>${icon('keyboard')}ショートカット</h4>
+        <ul>
+          <li><kbd>esc</kbd> コマンドライン（テーマ・音・フォント変更など）</li>
+          <li><kbd>tab</kbd> リスタート</li>
+          <li><kbd>shift</kbd>+<kbd>enter</kbd> スキップ</li>
+          <li><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> ズーム（クリックモード）</li>
+          <li><kbd>1</kbd>〜<kbd>4</kbd> ホームでモード選択</li>
+        </ul></div>
+      <div><h4>${icon('map')}データ</h4>
+        <ul>
+          <li>境界：国土交通省「国土数値情報（行政区域データ）」N03 2026年1月1日版（ランベルト正角円錐図法・全国約100m／拡大時約15m精度）</li>
+          <li>読み方：総務省「全国地方公共団体コード」</li>
+          <li>解説・写真・座標：Wikipedia 日本語版 / Wikimedia Commons / Wikidata（CC BY-SA）</li>
+          <li>動画：YouTube（各ランドマークの日本語動画）</li>
+          <li>発音：NHK・JapanesePod101・新明解・Forvo のネイティブ録音（1,487 地点）。録音のない地名は音声合成でひらがなの読みを再生</li>
+        </ul></div>
+      <div><h4>${icon('volume')}クレジット</h4>
+        <ul>
+          <li>テーマ・クリック音・エラー音：monkeytype（GPL-3.0）</li>
+          <li>アイコン：Lucide（ISC）</li>
+          <li>フォント：Lexend Deca, Roboto Mono, Zen Kaku Gothic New ほか（OFL）</li>
+          <li>ローマ字変換：WanaKana（MIT）</li>
+        </ul></div>
+    </div>
+  </section>`);
+  return { el, name: 'about' };
+}
