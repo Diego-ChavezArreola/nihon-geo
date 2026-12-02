@@ -16,7 +16,8 @@ export function playScreen(arg: unknown): Screen {
   const settings = arg as GameSettings;
   const cat = settings.category;
   const mode = cat === 'landmark' && settings.mode === 'flag' ? 'click' : settings.mode;
-  const reading = mode === 'reading';
+  const yomi = mode === 'yomi'; // 読みだけ: the place is given, only the reading is asked
+  const reading = mode === 'reading' || yomi;
   const flagMode = mode === 'flag';
   const hard = settings.difficulty === 'hard';
   const maxStrikes = Math.max(1, config.strikes);
@@ -32,7 +33,7 @@ export function playScreen(arg: unknown): Screen {
         ${maxStrikes > 1 ? `<span class="st-strikes" title="ミス">${'<i></i>'.repeat(maxStrikes)}</span>` : ''}
       </div>
       <div class="prompt">
-        <div class="q-label">${flagMode ? 'この旗はどこ？' : reading ? '地図で選んで、読み方を入力' : 'ここはどこ？'}</div>
+        <div class="q-label">${flagMode ? 'この旗はどこ？' : yomi ? 'なんと読む？' : reading ? '地図で選んで、読み方を入力' : 'ここはどこ？'}</div>
         ${flagMode ? '<div class="q-flag"><img alt="旗"></div>' : ''}
         <div class="q-name"></div>
         <div class="q-hint"></div>
@@ -120,6 +121,7 @@ export function playScreen(arg: unknown): Screen {
   }
   function renderSel(): void {
     if (!reading) return;
+    if (yomi) { $('.q-sel').innerHTML = `<span class="dim">${icon('keyboard')}ローマ字で入力 → enter</span>`; return; }
     $('.q-sel').innerHTML = placeLocked
       ? `${icon('check')}場所は正解！あとは読み方`
       : selected ? `${icon('pin')}場所を選択中` : `<span class="dim">${icon('mouse')}地図をクリックして場所を選択</span>`;
@@ -163,8 +165,13 @@ export function playScreen(arg: unknown): Screen {
     pop.classList.add('pop');
     kb.clear();
     renderKana();
-    placeLocked = false;
+    placeLocked = yomi;
     setSelected(null);
+    if (yomi) {
+      // show where it is: the map is for looking, not for answering
+      map.setSelected(it.id);
+      if (!map.inView(it.id)) map.fitRegions([it.id], 600, 120, cat === 'landmark' ? 10 : 40);
+    }
     game.begin();
     updateStats();
   }
@@ -176,7 +183,7 @@ export function playScreen(arg: unknown): Screen {
     if (flagMode && it.flag) html += `<img class="fb-flag" src="${it.flag}" alt="">`;
     html += `<b>${esc(it.name)}</b>${showKana ? `<span class="fb-kana">${esc(it.kana)}</span>` : ''}`;
     html += `<button class="fb-btn fb-say" data-say="${esc(audioKey(it.id))}" data-kana="${esc(it.kana)}" title="発音を聞く">${icon('volume')}</button>`;
-    if (reading && !a.skipped) {
+    if (reading && !yomi && !a.skipped) {
       html += `<span class="fb-part ${a.placeOk ? 'ok' : 'ng'}">場所${a.placeOk ? '○' : '×'}</span>`;
       html += `<span class="fb-part ${a.readingOk ? 'ok' : 'ng'}">読み${a.readingOk ? '○' : '×'}</span>`;
     }

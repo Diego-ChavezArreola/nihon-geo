@@ -127,7 +127,7 @@ export function studyList(o: StudyListOpts): StudyList {
     const flag = config.mode === 'flag' && kind !== 'lm'
       ? it.flag ? `<img class="sl-flag" src="${it.flag}" loading="lazy" alt="">` : '<i class="sl-flag"></i>'
       : '';
-    const kana = config.mode === 'reading' ? `<small>${esc(it.kana)}</small>` : '';
+    const kana = config.mode === 'reading' || config.mode === 'yomi' ? `<small>${esc(it.kana)}</small>` : '';
     return `<div class="sl-row ${learned.has(key) ? 'on' : ''}" data-id="${esc(it.id)}">
       <button class="sl-check" title="覚えた"></button>${flag}
       <span class="sl-name">${esc(it.name)}${kana}</span>

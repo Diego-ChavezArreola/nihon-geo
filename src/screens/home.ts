@@ -76,7 +76,7 @@ export function homeScreen(): Screen {
     el.querySelectorAll('.cat[data-cat]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cat === c));
     const mode = c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode;
     const poolSize = c === 'pref' ? (mode === 'flag' ? db.prefs.filter((p) => db.flags[p.code]).length : 47) : c === 'muni' ? muniCount(config.muniPrefs) : landmarkCount(config.landmarkPrefs);
-    const modes: [string, string][] = [['click', `${icon('mouse')}クリック`], ['reading', `${icon('keyboard')}読み方`]];
+    const modes: [string, string][] = [['click', `${icon('mouse')}クリック`], ['reading', `${icon('keyboard')}読み方`], ['yomi', `${icon('type')}読みだけ`]];
     if (c !== 'landmark') modes.push(['flag', `${icon('flag')}旗`]);
     let html = group('mode', modes, mode);
     html += '<div class="cb-sep"></div>';
@@ -101,6 +101,8 @@ export function homeScreen(): Screen {
       ? '名前が出たら、地図上の場所をクリック。'
       : mode === 'flag'
         ? '旗だけを見て、その自治体を地図でクリック。答えると名前がわかる。'
+        : mode === 'yomi'
+        ? '地名が出たら、読み方をローマ字で入力するだけ（地図はクリックしない。場所は地図に表示される）。IMEの予測変換は使えません。'
         : '地図で場所を選んで、読み方をローマ字で入力（自動でひらがなに変換）。IMEの予測変換は使えません。';
     const s3 = config.strikes > 1 ? `ミスは ${config.strikes} 回まで。間違えた場所は黄色に光り、${config.strikes} 回目で答えが表示される。` : '1 回まちがえると、すぐに答えが表示される。';
     const d = config.difficulty === 'easy'
@@ -146,7 +148,7 @@ export function homeScreen(): Screen {
     }
     if (b?.dataset.k) {
       const k = b.dataset.k, v = b.dataset.v!;
-      if (k === 'mode') setConfig('mode', v as 'click' | 'reading' | 'flag');
+      if (k === 'mode') setConfig('mode', v as 'click' | 'reading' | 'flag' | 'yomi');
       if (k === 'difficulty') setConfig('difficulty', v as 'easy' | 'hard' | 'learn');
       if (k === 'learnOrder') setConfig('learnOrder', v as 'geo' | 'random');
       if (k === 'count') setConfig('count', { ...config.count, [config.category]: Number(v) });

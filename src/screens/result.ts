@@ -14,7 +14,8 @@ export function resultScreen(arg: unknown): Screen {
   const key = game.key();
   const prev = getBests()[key];
   const isPb = !settings.only && game.total > 0 && saveBest(key, { acc, time, date: Date.now() });
-  const reading = settings.mode === 'reading';
+  const yomi = settings.mode === 'yomi';
+  const reading = settings.mode === 'reading' || yomi;
   const misses = game.answers.filter((a) => !a.ok);
   const avg = game.answers.length ? game.answers.reduce((s, a) => s + a.ms, 0) / game.answers.length : 0;
   const placeAcc = game.answers.filter((a) => a.placeOk).length / Math.max(1, game.answers.length);
@@ -34,14 +35,14 @@ export function resultScreen(arg: unknown): Screen {
       </div>
       <div class="res-strip">${game.answers.map((a, i) => `<i class="${a.ok ? (a.strikes ? 'okish' : 'ok') : a.placeOk ? 'half' : 'ng'}" title="${i + 1}. ${esc(a.item.name)}${a.strikes ? `（ミス${a.strikes}）` : ''}"></i>`).join('')}</div>
       <div class="res-stats">
-        <div><span>モード</span><b>${CAT[settings.category]} · ${reading ? '読み方' : settings.mode === 'flag' ? '旗' : 'クリック'} · ${settings.difficulty === 'hard' ? 'むずかしい' : 'かんたん'}</b></div>
+        <div><span>モード</span><b>${CAT[settings.category]} · ${yomi ? '読みだけ' : reading ? '読み方' : settings.mode === 'flag' ? '旗' : 'クリック'} · ${settings.difficulty === 'hard' ? 'むずかしい' : 'かんたん'}</b></div>
         <div><span>範囲</span><b>${esc(scope)}${settings.only ? '（復習）' : ''}</b></div>
         <div><span>問題数</span><b>${game.total}</b></div>
         <div><span>正解 / 不正解</span><b>${game.correct} / ${misses.length}</b></div>
         <div><span>ノーミス正解</span><b>${game.firstTry} / ${game.total}</b></div>
         <div><span>最大コンボ</span><b>${game.maxCombo}</b></div>
         <div><span>平均回答時間</span><b>${(avg / 1000).toFixed(1)}秒</b></div>
-        ${reading ? `<div><span>場所の正解率</span><b>${Math.round(placeAcc * 100)}%</b></div><div><span>読みの正解率</span><b>${Math.round(readAcc * 100)}%</b></div>` : ''}
+        ${reading && !yomi ? `<div><span>場所の正解率</span><b>${Math.round(placeAcc * 100)}%</b></div><div><span>読みの正解率</span><b>${Math.round(readAcc * 100)}%</b></div>` : ''}
       </div>
     </div>
     <div class="res-buttons">

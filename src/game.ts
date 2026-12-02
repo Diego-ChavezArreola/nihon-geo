@@ -168,7 +168,7 @@ export class Game {
   answer(clicked: string | null, typed = '', skipped = false): Answer {
     const item = this.current!;
     const placeOk = !skipped && clicked === item.id;
-    const readingOk = this.settings.mode === 'reading' ? !skipped && this.checkReading(item, typed) : null;
+    const readingOk = this.settings.mode === 'reading' || this.settings.mode === 'yomi' ? !skipped && this.checkReading(item, typed) : null;
     const ok = placeOk && readingOk !== false;
     const a: Answer = { item, ok, placeOk, readingOk, clicked, typed, ms: performance.now() - this.qStart, skipped, strikes: this.strikes };
     this.answers.push(a);
