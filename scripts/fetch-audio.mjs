@@ -30,17 +30,17 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [cmd, work, ...flags] = process.argv.slice(2);
-if (!cmd || !work) {
+if (!cmd || (!work && cmd !== 'tts')) {
   console.log('usage: node scripts/fetch-audio.mjs <collect|check|apply> <work dir> [--backup]');
   process.exit(1);
 }
 const LOCAL = process.env.AUDIO_LOCAL_URL || 'http://127.0.0.1:5050/';
 const BACKUP = process.env.AUDIO_BACKUP_URL || '';
 const BACKUP_KEY = process.env.AUDIO_BACKUP_KEY || '';
-const STAGE = path.join(work, 'stage');
-const CANDS = path.join(work, 'candidates.json');
-const METRICS = path.join(work, 'metrics.json');
-fs.mkdirSync(STAGE, { recursive: true });
+const STAGE = path.join(work ?? '.', 'stage');
+const CANDS = path.join(work ?? '.', 'candidates.json');
+const METRICS = path.join(work ?? '.', 'metrics.json');
+if (work) fs.mkdirSync(STAGE, { recursive: true });
 const readJson = (f, d) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : d);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -366,7 +366,46 @@ function apply() {
   console.log(`without a recording (browser TTS reads the kana): ${miss.length} — prefs ${miss.filter((e) => e.key.length === 2).length}, landmarks ${miss.filter((e) => e.key.startsWith('lm:')).length}`);
 }
 
-if (cmd === 'collect') await collect();
+/** Local-only fill: TTS clips from the backup API for every place still without a recording (needs AUDIO_BACKUP_KEY). */
+async function ttsFill() {
+  if (!BACKUP_KEY) throw new Error('set AUDIO_BACKUP_KEY');
+  const OUT = path.join(ROOT, 'public/audio');
+  const audioFile = path.join(ROOT, 'public/data/audio.json');
+  const audio = readJson(audioFile, {});
+  const todo = entries().filter((e) => !audio[e.key]);
+  const base = (BACKUP || 'https://audiov2.animecards.site/audio/list').replace(/\/list.*$/, '/tts');
+  let ok = 0, failed = 0;
+  await pool(todo, 2, async (e) => {
+    const [term, reading] = e.terms[0];
+    const u = new URL(base);
+    u.searchParams.set('term', term);
+    u.searchParams.set('reading', reading);
+    u.searchParams.set('pitch', '');
+    u.searchParams.set('apiKey', BACKUP_KEY);
+    for (let i = 0; i < 4; i++) {
+      try {
+        const r = await fetch(u);
+        if (r.status === 429) { await sleep(4000 * (i + 1)); continue; }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length < 500) throw new Error('too small');
+        const head = buf.subarray(0, 4).toString('latin1');
+        const ext = head === 'OggS' ? 'ogg' : head === 'RIFF' ? 'wav' : 'mp3';
+        const name = e.key.replace(':', '-') + '.' + ext;
+        fs.writeFileSync(path.join(OUT, name), buf);
+        audio[e.key] = name;
+        ok++;
+        break;
+      } catch { if (i === 3) failed++; else await sleep(1000); }
+    }
+    await sleep(150);
+  });
+  fs.writeFileSync(audioFile, JSON.stringify(audio));
+  console.log(`tts: ${ok} saved, ${failed} failed, ${Object.keys(audio).length} places with audio`);
+}
+
+if (cmd === 'tts') await ttsFill();
+else if (cmd === 'collect') await collect();
 else if (cmd === 'check') check();
 else if (cmd === 'apply') apply();
 else console.log('unknown command ' + cmd);
