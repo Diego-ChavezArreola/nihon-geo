@@ -1,17 +1,27 @@
 rules_version = '2';
-// Leaderboards: anyone can read; players can only write their own entries.
+// Leaderboards: anyone can read; players can only write their own entries, under a name they own.
 service cloud.firestore {
   match /databases/{database}/documents {
+    function ownsName(n) {
+      return n is string && n.size() >= 1 && n.size() <= 20
+        && get(/databases/$(database)/documents/names/$(n.lower())).data.uid == request.auth.uid;
+    }
+    // one owner per name (key = lower-cased name): names are unique
+    match /names/{key} {
+      allow read: if true;
+      allow create: if request.auth != null && request.resource.data.uid == request.auth.uid
+        && key.size() >= 1 && key.size() <= 20;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
     match /boards/{board}/scores/{uid} {
       allow read: if true;
       allow write: if request.auth != null && request.auth.uid == uid
-        && request.resource.data.score is number
-        && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+        && request.resource.data.score is number && ownsName(request.resource.data.name);
     }
     match /users/{uid} {
       allow read: if true;
       allow write: if request.auth != null && request.auth.uid == uid
-        && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+        && (!('name' in request.resource.data) || request.resource.data.name.size() <= 20);
     }
   }
 }

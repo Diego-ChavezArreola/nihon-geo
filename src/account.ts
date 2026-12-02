@@ -1,7 +1,7 @@
 // Login / sign-up / name window (email + password or Google).
 import { h, esc, toast } from './ui';
 import { icon } from './icons';
-import { onlineEnabled, currentUser, displayName, loginGoogle, loginEmail, signupEmail, logout, rename } from './online';
+import { NameTaken, onlineEnabled, currentUser, displayName, loginGoogle, loginEmail, signupEmail, logout, rename } from './online';
 
 const ERR: Record<string, string> = {
   'auth/invalid-credential': 'メールアドレスかパスワードが違います',
@@ -10,7 +10,7 @@ const ERR: Record<string, string> = {
   'auth/weak-password': 'パスワードは 6 文字以上にしてください',
   'auth/popup-closed-by-user': 'ログインがキャンセルされました',
 };
-const msgOf = (e: unknown) => ERR[(e as { code?: string }).code ?? ''] ?? String((e as Error).message ?? e);
+const msgOf = (e: unknown) => e instanceof NameTaken ? 'その名前はもう使われています' : ERR[(e as { code?: string }).code ?? ''] ?? String((e as Error).message ?? e);
 
 export function openAccount(): void {
   const el = h(`<div class="modal-bg"><div class="modal acc-modal">
