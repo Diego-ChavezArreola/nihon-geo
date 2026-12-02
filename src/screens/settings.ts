@@ -3,7 +3,7 @@ import { icon } from '../icons';
 import { config, setConfig, resetConfig, clearBests, type Config } from '../config';
 import { THEME_NAMES, THEMES, setTheme, previewTheme, clearPreview, FONTS, applyFont } from '../theme';
 import { CLICK_SOUNDS, ERROR_SOUNDS, playClick, playWrong, playCorrect, preloadSounds } from '../sound';
-import { speak } from '../voice';
+import { speak, lookupSource, clearSourceCache } from '../voice';
 
 type Opt = [string, string];
 
@@ -28,7 +28,12 @@ export function settingsScreen(): Screen {
       ${row('errorSound', 'エラー音', '間違えたときの音。', [['off', 'シンセ'], ...Object.entries(ERROR_SOUNDS) as Opt[]], config.errorSound)}
       ${row('correctSound', '正解音', '正解すると鳴るチャイム。コンボが続くほど音が上がっていく。', [['chime', 'chime'], ['bell', 'bell'], ['off', 'オフ']], config.correctSound)}
       ${row('autoSpeak', '発音の自動再生', '答えたあと（自由探索では場所を開いたとき）に、地名の発音を再生する。🔊 ボタンでいつでも聞ける。', [['1', 'オン'], ['0', 'オフ']], config.autoSpeak ? '1' : '0')}
-      ${row('ttsFallback', '録音がない地名', 'Forvo の録音がない地名は、ひらがなの読みを音声合成で読み上げる。', [['1', '読み上げる'], ['0', '鳴らさない']], config.ttsFallback ? '1' : '0')}
+      <div class="set-row audio-src"><div class="set-text"><h4>自分の音声サーバー</h4>
+        <p>自分のローカル音声エンドポイント（Yomitan の「ローカル音声サーバー」など）の URL。<code>{term}</code> と <code>{reading}</code> が地名と読みに置き換わる（例：<code>http://127.0.0.1:5050/?term={term}&amp;reading={reading}</code>）。サイトには録音が入っていないので、設定すると地名をネイティブの声で聞ける。URL はこのブラウザにだけ保存される。</p>
+        <p class="warn">⚠ 録音のない地名を初めて再生するたびにサーバーへ 1〜2 回問い合わせる（結果はこのブラウザに保存されるので、同じ場所では二度と呼ばない）。発音の自動再生がオンだと、新しい地名に答えるたびに呼ばれる。回数制限や料金のあるサービスにつなぐ場合は使いすぎに注意。ブラウザから読めない（CORS 非対応の）サーバーは使えない。</p></div>
+        <div class="set-opts col"><input class="src-url" type="text" spellcheck="false" placeholder="空欄 = 使わない" value="${esc(config.audioSource)}">
+          <div class="src-btns"><button class="opt src-test">テスト（東京都）</button><button class="opt src-clear">保存した結果を消す</button><span class="src-msg dim"></span></div></div></div>
+      ${row('ttsFallback', '録音がない地名', '録音が見つからない地名は、ひらがなの読みを音声合成で読み上げる。', [['1', '読み上げる'], ['0', '鳴らさない']], config.ttsFallback ? '1' : '0')}
       <div class="set-row" data-key="voiceVolume"><div class="set-text"><h4>発音の音量</h4><p>地名の発音の音量（効果音とは別）。</p></div>
         <div class="set-opts"><input type="range" class="vvol" min="0" max="1" step="0.05" value="${config.voiceVolume}"><span class="vvol-val">${Math.round(config.voiceVolume * 100)}%</span></div></div>
       <div class="set-row" data-key="volume"><div class="set-text"><h4>音量</h4><p>すべての効果音の音量。</p></div>
@@ -62,6 +67,17 @@ export function settingsScreen(): Screen {
     const t = e.target as HTMLElement;
     const th = t.closest('.theme-btn') as HTMLElement | null;
     if (th) { setTheme(th.dataset.theme!); playClick(); render(); return; }
+    if (t.closest('.src-test')) {
+      const url = (body.querySelector('.src-url') as HTMLInputElement).value.trim();
+      const msg = body.querySelector('.src-msg') as HTMLElement;
+      if (!url) { msg.textContent = 'URL を入れてください'; return; }
+      msg.textContent = '問い合わせ中…';
+      lookupSource(url, '東京都', 'とうきょうと')
+        .then((clip) => { msg.textContent = clip ? '✓ 見つかりました' : '△ つながったが、東京都の録音はなし'; if (clip) { const a = new Audio(clip); a.volume = Math.min(1, config.voiceVolume); void a.play(); } })
+        .catch((err) => { msg.textContent = `✗ 読めませんでした（${err.message}。サーバーが起動していないか CORS 非対応）`; });
+      return;
+    }
+    if (t.closest('.src-clear')) { clearSourceCache(); toast('保存した結果を消しました'); return; }
     if (t.closest('.clear-pb')) { if (confirm('自己ベストをすべて削除しますか？')) { clearBests(); toast('自己ベストを削除しました'); } return; }
     if (t.closest('.reset-cfg')) { if (confirm('設定をすべて初期値に戻しますか？')) resetConfig(); return; }
     const opt = t.closest('.opt') as HTMLElement | null;
@@ -125,6 +141,7 @@ export function settingsScreen(): Screen {
   });
   body.addEventListener('change', (e) => {
     const t = e.target as HTMLElement;
+    if (t.classList.contains('src-url')) { setConfig('audioSource', (t as HTMLInputElement).value.trim()); clearSourceCache(); }
     if (t.classList.contains('vol')) playClick();
     if (t.classList.contains('vvol')) speak('13', 'とうきょうと');
   });

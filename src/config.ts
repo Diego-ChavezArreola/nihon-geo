@@ -22,6 +22,8 @@ export interface Config {
   autoSpeak: boolean; // play the pronunciation after each answer / when opening a place
   ttsFallback: boolean; // speak the reading with TTS when there is no recording
   voiceVolume: number;
+  /** your own pronunciation server (Yomitan audio-source format: {term} / {reading}); '' = off */
+  audioSource: string;
   smoothZoom: boolean;
   // last used game settings
   category: Category;
@@ -52,6 +54,7 @@ export const DEFAULT_CONFIG: Config = {
   autoSpeak: true,
   ttsFallback: true,
   voiceVolume: 0.9,
+  audioSource: '',
   smoothZoom: true,
   category: 'pref',
   mode: 'click',
