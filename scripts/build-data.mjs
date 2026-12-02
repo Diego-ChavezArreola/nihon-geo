@@ -122,6 +122,17 @@ if (missing.length) console.warn('No reading for:', missing.map((m) => m.code + 
 const empty = municipalities.filter((m) => !m.kana);
 if (empty.length) console.warn('Empty kana:', empty.map((m) => m.code + m.display));
 
+// The code list writes small kana as big ones (ちやたん). These were checked against Wikidata (P1814).
+const KANA_FIX = {
+  '06428': 'しょうないまち', '10421': 'なかのじょうまち', '11206': 'ぎょうだし', '11211': 'ほんじょうし', '11216': 'はにゅうし',
+  '12403': 'くじゅうくりまち', '12443': 'おんじゅくまち', '12463': 'きょなんまち', '25383': 'りゅうおうちょう', '27229': 'しじょうなわてし',
+  '29424': 'こうりょうちょう', '33208': 'そうじゃし', '33586': 'しんじょうそん', '47326': 'ちゃたんちょう',
+};
+for (const m of municipalities) {
+  const k = KANA_FIX[m.code];
+  if (k && k.endsWith(m.suffixKana)) { m.kana = k; m.baseKana = k.slice(0, k.length - m.suffixKana.length); }
+}
+
 municipalities.sort((a, b) => a.code.localeCompare(b.code));
 const out = { source: 'MLIT N03 2026-01-01 / 総務省 全国地方公共団体コード', prefectures, regions: REGIONS, municipalities, designatedCities };
 fs.writeFileSync(path.join(ROOT, 'public/data/meta.json'), JSON.stringify(out));
