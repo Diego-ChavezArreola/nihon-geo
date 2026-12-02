@@ -20,7 +20,8 @@ export function playScreen(arg: unknown): Screen {
   const reading = mode === 'reading' || yomi;
   const flagMode = mode === 'flag';
   const hard = settings.difficulty === 'hard';
-  const maxStrikes = Math.max(1, config.strikes);
+  const hardcore = settings.difficulty === 'hardcore'; // one miss ends the run, no strikes
+  const maxStrikes = hardcore ? 1 : Math.max(1, config.strikes);
 
   const el = h(`<section class="play ${reading ? 'reading' : 'click'} ${flagMode ? 'flag-mode' : ''} cat-${cat}">
     <div class="map-wrap"></div>
@@ -265,6 +266,7 @@ export function playScreen(arg: unknown): Screen {
     feedback(a);
     updateStats();
     if (config.autoSpeak) speak(audioKey(item.id), item.kana);
+    if (hardcore && !a.ok) { finish(); return; }
     if (cat === 'landmark') openCard(a);
     else if (game.done) finish();
     else showQuestion();

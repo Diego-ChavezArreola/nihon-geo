@@ -30,6 +30,9 @@ import { resultScreen } from './screens/result';
 import { exploreScreen } from './screens/explore';
 import { settingsScreen } from './screens/settings';
 import { aboutScreen } from './screens/about';
+import { leadersScreen } from './screens/leaders';
+import { openAccount } from './account';
+import { onAuth, displayName, onlineEnabled } from './online';
 
 applyTheme();
 applyFont();
@@ -45,8 +48,10 @@ function shell(): void {
     <nav id="nav">
       <button class="nav-btn" data-go="home" title="ホーム">${icon('map')}</button>
       <button class="nav-btn" data-go="explore" title="自由探索">${icon('compass')}</button>
+      <button class="nav-btn" data-go="leaders" title="ランキング">${icon('trophy')}</button>
       <button class="nav-btn" data-go="about" title="このアプリについて">${icon('info')}</button>
       <button class="nav-btn" data-go="settings" title="設定">${icon('settings')}</button>
+      <button class="nav-btn acc-btn" title="アカウント">${icon('user')}<span class="acc-label"></span></button>
     </nav>
   </header>`);
   const main = h('<main id="main"></main>');
@@ -73,6 +78,9 @@ registerScreen('result', resultScreen);
 registerScreen('explore', exploreScreen);
 registerScreen('settings', settingsScreen);
 registerScreen('about', aboutScreen);
+registerScreen('leaders', leadersScreen);
+document.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('.acc-btn')) openAccount(); });
+if (onlineEnabled()) onAuth((u) => { const l = document.querySelector('.acc-label'); if (l) l.textContent = u ? displayName(u) : ''; });
 
 document.addEventListener('keydown', (e) => {
   if (isCommandLineOpen() || document.querySelector('.modal-bg')) return;

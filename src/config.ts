@@ -3,7 +3,7 @@ export type Category = 'pref' | 'muni' | 'landmark';
 /** yomi = 読みだけ: type the reading of the shown name, no pointing on the map */
 export type Mode = 'click' | 'reading' | 'flag' | 'yomi';
 /** learn = 学習: no test – スタート opens the map with the study list (自由探索 with 学習 on) */
-export type Difficulty = 'easy' | 'hard' | 'learn';
+export type Difficulty = 'easy' | 'hard' | 'hardcore' | 'learn';
 export type LearnOrder = 'geo' | 'random';
 
 export interface Config {

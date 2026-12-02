@@ -1,0 +1,17 @@
+rules_version = '2';
+// Leaderboards: anyone can read; players can only write their own entries.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /boards/{board}/scores/{uid} {
+      allow read: if true;
+      allow write: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.score is number
+        && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+    }
+    match /users/{uid} {
+      allow read: if true;
+      allow write: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+    }
+  }
+}

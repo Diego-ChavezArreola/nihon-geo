@@ -26,6 +26,7 @@ Each quiz has four modes (旗 is available for 県 and 市区町村 only):
 - **旗**: only the flag is shown. You click the place it belongs to, and its name is revealed after you answer.
 - **読み方**: you select the place on the map, then type its reading in romaji. The app converts it to hiragana itself and reads keys from `KeyboardEvent.code`, so the OS IME and its predictive conversion never get involved.
 - **読みだけ**: reading only. The name is shown and you just type its reading; nothing to click. The map highlights the place so you see where it is, and strikes work as usual.
+- **ハードコア** (hardcore): no strikes. One miss (or skip) ends the run; your score is the no-miss streak.
 - **かんたん**: answered places stay green or red. Clicking a filled place briefly shows its name.
 - **むずかしい**: the fill fades after a moment, so you have to remember what you've already answered.
 - **学習** (study): not a test. スタート opens the map (自由探索 with 学習 switched on; press `l` in 自由探索 to toggle it) with a **study list** on the left: every place in the chosen scope, in 北から順 order (prefectures, then each prefecture's towns, in rows from north to south read left to right) or shuffled, grouped by prefecture with fold-able headings. Click any place in the list or on the map to open its card with the **記憶メモ** pad for mnemonics: draw with 8 colours and 3 sizes, erase, stamp the place's shape, its flag or a photo (the mouse wheel resizes a stamp before you place it), and write notes. Tick places off as **覚えた**; ticked places turn green on the map and the list shows progress per prefecture. ↑/↓ step through the list, Enter ticks the current place and moves on, space toggles the tick, `m` jumps to the notes. Memos (IndexedDB) and ticks (localStorage) are kept per place, so they show up in every list and in 自由探索. The list's footer starts a test (かんたん) on the whole list or only on the ticked places.
@@ -39,6 +40,12 @@ Each quiz has four modes (旗 is available for 県 and 市区町村 only):
 When a municipality name appears more than once in the pool, the prefecture is shown with it (e.g. 府中市（東京都）). If the same name appears twice inside one prefecture (北海道の泊村 ×2), the 郡 and a distinguishing fact are shown instead.
 
 Keys: `esc` command line (themes, sounds, fonts…), `tab` restart, `shift+enter` skip, `enter` submit or next, `1`–`4` pick a mode on the home screen, `/` search in free roam.
+
+## Accounts and leaderboards
+
+👤 in the header signs in (email + password, or Google); 🏆 opens the leaderboards. While signed in, each finished run is sent from the result screen (only your best per board is kept). There is a board per setting (category × mode × difficulty × count × scope) and an overall board (sum of your best points per board: correct answers × difficulty, easy 1 / hard 1.5 / hardcore 2, times accuracy). Hardcore boards rank by streak.
+
+It runs on Firebase (free tier). Setup: create a project in the Firebase console; enable Email/Password and Google sign-in and add the site's domain to the authorized domains; create a Firestore database and paste `firestore.rules`; add a web app and copy `apiKey`, `authDomain`, `projectId` and `appId` into `src/firebase-config.ts` (these values are public by design). While `apiKey` is empty, login and leaderboards show a "not set up" note.
 
 ## Data (all pre-built in `public/data`)
 

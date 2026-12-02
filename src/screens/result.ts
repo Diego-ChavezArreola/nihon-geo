@@ -4,6 +4,7 @@ import { saveBest, getBests } from '../config';
 import { db, nameOf } from '../data';
 import type { Game, GameSettings } from '../game';
 import { playClick } from '../sound';
+import { submitRun, currentUser, onlineEnabled } from '../online';
 
 const CAT = { pref: '県', muni: '市区町村', landmark: 'ランドマーク' };
 
@@ -35,7 +36,7 @@ export function resultScreen(arg: unknown): Screen {
       </div>
       <div class="res-strip">${game.answers.map((a, i) => `<i class="${a.ok ? (a.strikes ? 'okish' : 'ok') : a.placeOk ? 'half' : 'ng'}" title="${i + 1}. ${esc(a.item.name)}${a.strikes ? `（ミス${a.strikes}）` : ''}"></i>`).join('')}</div>
       <div class="res-stats">
-        <div><span>モード</span><b>${CAT[settings.category]} · ${yomi ? '読みだけ' : reading ? '読み方' : settings.mode === 'flag' ? '旗' : 'クリック'} · ${settings.difficulty === 'hard' ? 'むずかしい' : 'かんたん'}</b></div>
+        <div><span>モード</span><b>${CAT[settings.category]} · ${yomi ? '読みだけ' : reading ? '読み方' : settings.mode === 'flag' ? '旗' : 'クリック'} · ${settings.difficulty === 'hard' ? 'むずかしい' : settings.difficulty === 'hardcore' ? 'ハードコア' : 'かんたん'}</b></div>
         <div><span>範囲</span><b>${esc(scope)}${settings.only ? '（復習）' : ''}</b></div>
         <div><span>問題数</span><b>${game.total}</b></div>
         <div><span>正解 / 不正解</span><b>${game.correct} / ${misses.length}</b></div>
@@ -45,6 +46,7 @@ export function resultScreen(arg: unknown): Screen {
         ${reading && !yomi ? `<div><span>場所の正解率</span><b>${Math.round(placeAcc * 100)}%</b></div><div><span>読みの正解率</span><b>${Math.round(readAcc * 100)}%</b></div>` : ''}
       </div>
     </div>
+    <div class="res-online"></div>
     <div class="res-buttons">
       <button class="btn res-again">${icon('restart')}もう一度 <kbd>tab</kbd></button>
       ${misses.length ? `<button class="btn res-review">${icon('filter')}間違えた ${misses.length} 問を復習 <kbd>r</kbd></button>` : ''}
@@ -56,6 +58,18 @@ export function resultScreen(arg: unknown): Screen {
         <td class="you">${a.skipped ? 'スキップ' : [a.clicked && a.clicked !== a.item.id ? esc(nameFor(a.clicked)) : a.placeOk ? '場所○' : '', reading && a.readingOk === false ? `「${esc(a.typed || '—')}」` : ''].filter(Boolean).join(' / ')}</td></tr>`).join('')}
     </table></div>` : `<div class="res-perfect">${game.total ? 'パーフェクト！全問正解 🎉' : ''}</div>`}
   </section>`);
+
+  // ランキング: save the run online when logged in (not for review runs of missed questions)
+  const online = el.querySelector('.res-online') as HTMLElement;
+  if (onlineEnabled() && !settings.only && game.total > 0) {
+    if (!currentUser()) online.innerHTML = '<span class="dim">ログインするとランキングに記録されます</span>';
+    else {
+      online.innerHTML = '<span class="dim">ランキングに送信中…</span>';
+      submitRun({ board: key, acc, time, correct: game.correct, total: game.total, difficulty: settings.difficulty })
+        .then((r) => { online.innerHTML = r ? `${icon('trophy')}ランキング <b>${r.rank}</b> 位${r.best ? '（自己ベストを登録）' : ''}` : ''; })
+        .catch((e) => { online.innerHTML = `<span class="dim">送信できませんでした：${esc(String(e.message ?? e))}</span>`; });
+    }
+  }
 
   const again = () => { playClick(); go('play', { ...settings, only: settings.only }); };
   const review = () => { if (!misses.length) return; playClick(); go('play', { ...settings, only: misses.map((a) => a.item.id) }); };

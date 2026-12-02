@@ -32,7 +32,9 @@ export function landmarkCount(prefs: string[]): number {
 export function currentSettings(): GameSettings {
   const c = config.category;
   return {
-    category: c, mode: c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode, difficulty: config.difficulty, count: config.count[c],
+    category: c, mode: c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode,
+    difficulty: config.mode === 'yomi' && config.difficulty === 'hard' ? 'easy' : config.difficulty,
+    count: config.difficulty === 'hardcore' ? 0 : config.count[c],
     prefs: c === 'muni' ? config.muniPrefs : c === 'landmark' ? config.landmarkPrefs : [],
     wards: config.wards, northern: config.northern,
   };
@@ -80,9 +82,12 @@ export function homeScreen(): Screen {
     if (c !== 'landmark') modes.push(['flag', `${icon('flag')}旗`]);
     let html = group('mode', modes, mode);
     html += '<div class="cb-sep"></div>';
-    html += group('difficulty', [['easy', 'かんたん'], ['hard', 'むずかしい'], ['learn', `${icon('book')}学習`]], config.difficulty);
+    const diffs: [string, string][] = [['easy', 'かんたん'], ['hard', 'むずかしい'], ['hardcore', `${icon('skull')}ハードコア`], ['learn', `${icon('book')}学習`]];
+    // 読みだけ has no map to remember, so むずかしい makes no sense there
+    html += group('difficulty', mode === 'yomi' ? diffs.filter(([v]) => v !== 'hard') : diffs, mode === 'yomi' && config.difficulty === 'hard' ? 'easy' : config.difficulty);
     html += '<div class="cb-sep"></div>';
     if (config.difficulty === 'learn') html += group('learnOrder', [['geo', '北から順'], ['random', 'ランダム']], config.learnOrder);
+    else if (config.difficulty === 'hardcore') html += `<div class="cb-group"><span class="cb-note">全部・ノーミス</span></div>`;
     else html += group('count', COUNTS[c].map((n) => [String(n), n === 0 ? `全部 <small>${poolSize}</small>` : String(n)] as [string, string]), String(config.count[c]));
     if (c === 'muni') {
       html += '<div class="cb-sep"></div>';
@@ -109,8 +114,10 @@ export function homeScreen(): Screen {
       ? 'かんたん：答えた場所は緑／赤のまま。塗った場所をクリックすると名前が見える。'
       : config.difficulty === 'hard'
         ? 'むずかしい：塗りつぶしは少しで消える。どこを答えたか、自分で覚えておこう。'
+        : config.difficulty === 'hardcore'
+        ? 'ハードコア：ミスは一回も許されない。一度でも間違えたら（スキップも）その場で終了。何問連続で正解できるか。'
         : `学習：テストではなく、自由に見て覚えるモード。${config.learnOrder === 'geo' ? '北から南へ、左から右の順に並んだ' : 'シャッフルした'}リストから、地図やリストで好きな場所を開いて、カードの記憶メモ（お絵かき・形や旗のスタンプ・メモ）で覚え方を残そう。覚えたらチェック、仕上げにリストからテスト。`;
-    desc.innerHTML = config.difficulty === 'learn' ? `<span>${d}</span>` : `<span>${m}</span><span>${d}</span><span>${s3}</span>`;
+    desc.innerHTML = config.difficulty === 'learn' ? `<span>${d}</span>` : config.difficulty === 'hardcore' ? `<span>${m}</span><span>${d}</span>` : `<span>${m}</span><span>${d}</span><span>${s3}</span>`;
     const s = currentSettings();
     if (s.difficulty === 'learn') {
       const items = listItems(kindOf(c));
@@ -149,7 +156,7 @@ export function homeScreen(): Screen {
     if (b?.dataset.k) {
       const k = b.dataset.k, v = b.dataset.v!;
       if (k === 'mode') setConfig('mode', v as 'click' | 'reading' | 'flag' | 'yomi');
-      if (k === 'difficulty') setConfig('difficulty', v as 'easy' | 'hard' | 'learn');
+      if (k === 'difficulty') setConfig('difficulty', v as 'easy' | 'hard' | 'hardcore' | 'learn');
       if (k === 'learnOrder') setConfig('learnOrder', v as 'geo' | 'random');
       if (k === 'count') setConfig('count', { ...config.count, [config.category]: Number(v) });
       if (k === 'wards') setConfig('wards', v as 'city' | 'ward');
