@@ -37,7 +37,7 @@ export function leadersScreen(): Screen {
     el.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.tab === tab));
     if (!onlineEnabled()) { pick.innerHTML = ''; list.innerHTML = '<p class="dim">オンライン機能はまだ設定されていません。</p>'; return; }
     if (tab === 'overall') {
-      pick.innerHTML = '<p class="dim">各ランキングでの自己ベストのポイントの合計（正解数 × 難易度：かんたん 1・むずかしい 1.5・ハードコア 2）。</p>';
+      pick.innerHTML = '<p class="dim">各ランキングでの自己ベストのポイントの合計（正解数 × 難易度：かんたん 1・むずかしい 1.5・ハードコア 2 × 正解率 × スピード：速いほど最大 +50%）。</p>';
     } else {
       const modes = Object.entries(MODE).filter(([m]) => !(sel.category === 'landmark' && m === 'flag'));
       const diffs = Object.entries(DIFF).filter(([d]) => !(sel.mode === 'yomi' && d === 'hard'));

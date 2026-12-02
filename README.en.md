@@ -43,7 +43,7 @@ Keys: `esc` command line (themes, sounds, fonts…), `tab` restart, `shift+enter
 
 ## Accounts and leaderboards
 
-👤 in the header signs in (email + password, or Google); 🏆 opens the leaderboards. While signed in, each finished run is sent from the result screen (only your best per board is kept). There is a board per setting (category × mode × difficulty × count × scope) and an overall board (sum of your best points per board: correct answers × difficulty, easy 1 / hard 1.5 / hardcore 2, times accuracy). Hardcore boards rank by streak.
+👤 in the header signs in (email + password, or Google); 🏆 opens the leaderboards. While signed in, each finished run is sent from the result screen (only your best per board is kept). There is a board per setting (category × mode × difficulty × count × scope) and an overall board (sum of your best points per board: correct answers × difficulty, easy 1 / hard 1.5 / hardcore 2, times accuracy, times a speed bonus of up to +50% at about 1 s per question). On each board, equal accuracy is ranked by time. Hardcore boards rank by streak.
 
 It runs on Firebase (free tier). Setup: create a project in the Firebase console; enable Email/Password and Google sign-in and add the site's domain to the authorized domains; create a Firestore database and paste `firestore.rules`; add a web app and copy `apiKey`, `authDomain`, `projectId` and `appId` into `src/firebase-config.ts` (these values are public by design). While `apiKey` is empty, login and leaderboards show a "not set up" note.
 

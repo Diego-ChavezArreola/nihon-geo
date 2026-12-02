@@ -67,8 +67,13 @@ export interface Run { board: string; acc: number; time: number; correct: number
 const MULT: Record<string, number> = { easy: 1, hard: 1.5, hardcore: 2 };
 /** Sort value: hardcore = longest no-miss streak; otherwise accuracy first, then speed. */
 export const scoreOf = (r: Run) => (r.difficulty === 'hardcore' ? r.correct * 1e6 - Math.min(r.time, 999_999) / 1000 : Math.round(r.acc * 1000) * 1e6 + (1e6 - Math.min(r.time, 999_999)));
-/** Points toward the overall ranking (best per board, summed). */
-export const pointsOf = (r: Run) => Math.round(r.correct * (MULT[r.difficulty] ?? 1) * (r.difficulty === 'hardcore' ? 1 : r.acc));
+/** Points toward the overall ranking (best per board, summed): correct × difficulty × accuracy × speed bonus
+ *  (up to +50% when answering in about 1 s per question, nothing extra at 10 s or slower). */
+export function pointsOf(r: Run): number {
+  const sec = r.time / 1000 / Math.max(1, r.correct + (r.difficulty === 'hardcore' ? 1 : r.total - r.correct));
+  const speed = 1 + 0.5 * Math.min(1, Math.max(0, (10 - sec) / 9));
+  return Math.round(r.correct * (MULT[r.difficulty] ?? 1) * (r.difficulty === 'hardcore' ? 1 : r.acc) * speed);
+}
 const safeKey = (k: string) => k.replace(/\//g, '_');
 
 export interface Entry { uid: string; name: string; score: number; acc: number; time: number; correct: number; total: number }
