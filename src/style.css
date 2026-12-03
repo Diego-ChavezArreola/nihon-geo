@@ -728,3 +728,9 @@ section.home {
 .lb-table td:nth-child(2) { font-family: var(--font-jp); }
 .lb-table tr.me td { color: var(--main-color); }
 .res-online { text-align: center; margin: 0.6rem 0; display: flex; gap: 0.4rem; justify-content: center; align-items: center; }
+
+.cursor-q { position: absolute; left: 0; top: 0; z-index: 7; pointer-events: none; opacity: 0; transition: opacity 0.12s;
+  background: color-mix(in srgb, var(--bg-color) 85%, transparent); color: var(--text-color); font-family: var(--font-jp); font-weight: 700;
+  font-size: 0.95rem; padding: 0.15rem 0.5rem; border-radius: 0.4rem; white-space: nowrap; box-shadow: var(--shadow); }
+.cursor-q.show { opacity: 1; }
+.cursor-q img { height: 1.6rem; display: block; }

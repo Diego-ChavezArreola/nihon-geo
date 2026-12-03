@@ -56,6 +56,7 @@ export function playScreen(arg: unknown): Screen {
       <span><kbd>esc</kbd> コマンド</span>
     </div>
     <div class="card-slot"></div>
+    ${reading ? '' : '<div class="cursor-q"></div>'}
   </section>`);
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector(s) as T;
   const qName = $('.q-name'), qHint = $('.q-hint'), qFacts = $('.q-facts'), fb = $('.feedback'), slot = $('.card-slot');
@@ -160,6 +161,9 @@ export function playScreen(arg: unknown): Screen {
       qHint.textContent = it.hint ? `（${it.hint}）` : '';
       qFacts.textContent = it.facts ?? '';
     }
+    // the question follows the cursor (click / flag modes), so you don't have to look up
+    const cq = el.querySelector('.cursor-q') as HTMLElement | null;
+    if (cq) cq.innerHTML = flagMode ? (it.flag ? `<img src="${it.flag}" alt="">` : '') : esc(it.name);
     const pop = flagMode ? $('.q-flag') : qName;
     pop.classList.remove('pop');
     void pop.offsetWidth;
@@ -355,6 +359,15 @@ export function playScreen(arg: unknown): Screen {
   }
 
   // ---------------------------------------------------------- events
+  const cursorQ = el.querySelector('.cursor-q') as HTMLElement | null;
+  if (cursorQ) {
+    el.addEventListener('mousemove', (e) => {
+      const r = el.getBoundingClientRect();
+      cursorQ.style.transform = `translate(${e.clientX - r.left + 16}px, ${e.clientY - r.top + 18}px)`;
+      cursorQ.classList.toggle('show', state === 'playing' && !!(e.target as HTMLElement).closest('.map-wrap'));
+    });
+    el.addEventListener('mouseleave', () => cursorQ.classList.remove('show'));
+  }
   map.onRegionClick = (id) => pick(id);
   map.onPinClick = (id) => pick(id);
   el.addEventListener('click', (e) => {
