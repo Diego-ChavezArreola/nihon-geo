@@ -5,6 +5,7 @@
 import { geoPath, geoIdentity, type GeoPath, type GeoProjection } from 'd3-geo';
 import { select, type Selection } from 'd3-selection';
 import { zoom as d3zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
+import { interpolateZoom } from 'd3-interpolate';
 import 'd3-transition';
 import { feature, merge } from 'topojson-client';
 import type { GeometryObject } from 'topojson-specification';
@@ -25,7 +26,58 @@ export interface Scene {
   pins?: PinDef[];
   /** draw non-interactive land at full brightness (landmark / explore modes) */
   brightContext?: boolean;
+  /** this prefecture is drawn as an inset next to the mainland (like Hawaii on US maps); it glides back to its
+   *  real place when you zoom out past the fitted view */
+  inset?: string;
+  /** these prefectures' islands get a clickable patch of sea around them (island groups' hulls) */
+  zones?: string[];
 }
+export interface Arrow { from: string; to: string }
+
+// ---------------------------------------------------------------- camera paths
+/** Views are [centre x, centre y, width] in map units (d3-zoom's interpolate contract). */
+type View = [number, number, number];
+type PathKind = 'pivot' | 'line' | 'fly';
+// a flatter curve than d3's default (√2): less zooming out on the way, easier on the eyes
+// (the typings put rho on the interpolator, but it lives on the factory)
+const flyZoom = (interpolateZoom as unknown as { rho(r: number): typeof interpolateZoom }).rho(1);
+/** Pick how to move between two views: zoom around the one point that stays put (when it is on screen),
+ *  a straight glide for short hops, or a gentle zoom-out-and-in (van Wijk) for long ones. */
+function cameraPath(a: View, b: View): { kind: PathKind; at: (t: number) => View; ms: number } {
+  const la = Math.log(a[2]), lb = Math.log(b[2]);
+  const dl = Math.abs(lb - la);
+  const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (dl > 0.05) {
+    // the map point that sits at the same screen spot in both views
+    const mx = (a[0] * b[2] - b[0] * a[2]) / (b[2] - a[2]);
+    const my = (a[1] * b[2] - b[1] * a[2]) / (b[2] - a[2]);
+    if (Math.abs(mx - a[0]) / a[2] <= 0.55 && Math.abs(my - a[1]) / a[2] <= 0.55) {
+      return {
+        kind: 'pivot',
+        ms: Math.min(800, 300 + 150 * (dl / Math.LN2)),
+        at: (t) => {
+          const w = Math.exp(la + (lb - la) * t);
+          return [mx - ((mx - a[0]) * w) / a[2], my - ((my - a[1]) * w) / a[2], w];
+        },
+      };
+    }
+  }
+  const span = Math.max(a[2], b[2]);
+  if (dist <= 1.4 * span) {
+    return {
+      kind: 'line',
+      ms: Math.min(800, 320 + 260 * (dist / span) + 110 * (dl / Math.LN2)),
+      at: (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, Math.exp(la + (lb - la) * t)],
+    };
+  }
+  const iz = flyZoom(a, b);
+  return { kind: 'fly', ms: Math.max(550, Math.min(1200, iz.duration * 0.75)), at: (t) => iz(t) as View };
+}
+const easeInOutSine = (t: number) => (1 - Math.cos(Math.PI * t)) / 2;
+const smoothstep = (e0: number, e1: number, x: number) => {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
 export type VisualState = 'correct' | 'wrong' | 'selected' | 'revealed';
 /** coarse ≈ 800 m (whole-country views), base ≈ 100 m, detail ≈ 15 m (per prefecture, zoomed in) */
 type Level = 'coarse' | 'base' | 'detail';
@@ -265,6 +317,9 @@ class GeoStore {
       .catch(() => {}));
   }
 
+  /** Projected bounds of one base geometry (a municipality). */
+  partBounds(id: string): Bounds | undefined { return this.partB.get(id); }
+
   bounds(def: RegionDef): Bounds {
     let b = this.bCache.get(def.id);
     if (!b) {
@@ -461,8 +516,62 @@ interface Vis {
 interface Item { def: RegionDef; layer: 'context' | 'regions' | 'outlines' }
 /** One prefecture's worth of the scene. `level` = what is built and on screen, `want` = what LOD asks for. */
 interface Group { pref: string; level: Level | null; want: Level; bounds: Bounds; context: Item[]; regions: Item[]; outlines: Item[]; ctxPath?: Path2D; regPath?: Path2D; gl?: GLGroup }
-interface Label { el: HTMLDivElement; at: [number, number] }
+/** `at` is in map units before any inset shift; `pref` picks up the shift of an inset prefecture. */
+interface Label { el: HTMLDivElement; at: [number, number]; pref?: string; id?: string; timer?: number; ms?: number; gone?: boolean }
 interface Pin extends PinDef { px: number; py: number }
+/** Clickable sea around an island group: hull polygon (x, y pairs, map units). */
+interface Zone { id: string; poly: number[]; b: Bounds }
+/** A prefecture's placement: x' = x·s + ox (map units). Identity for everything but the inset. */
+type XF = [ox: number, oy: number, s: number];
+const NO_XF: XF = [0, 0, 1];
+
+/** Convex hull (monotone chain) of x, y pairs. */
+function hull(pts: number[]): number[] {
+  const n = pts.length / 2;
+  const idx = Array.from({ length: n }, (_, i) => i).sort((a, b) => pts[a * 2] - pts[b * 2] || pts[a * 2 + 1] - pts[b * 2 + 1]);
+  const cross = (o: number, a: number, b: number) =>
+    (pts[a * 2] - pts[o * 2]) * (pts[b * 2 + 1] - pts[o * 2 + 1]) - (pts[a * 2 + 1] - pts[o * 2 + 1]) * (pts[b * 2] - pts[o * 2]);
+  const lower: number[] = [], upper: number[] = [];
+  for (const i of idx) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], i) <= 0) lower.pop();
+    lower.push(i);
+  }
+  for (let j = idx.length - 1; j >= 0; j--) {
+    const i = idx[j];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], i) <= 0) upper.pop();
+    upper.push(i);
+  }
+  const h = [...lower.slice(0, -1), ...upper.slice(0, -1)];
+  return h.flatMap((i) => [pts[i * 2], pts[i * 2 + 1]]);
+}
+function inPoly(poly: number[], x: number, y: number): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 2; i < poly.length; j = i, i += 2) {
+    const xi = poly[i], yi = poly[i + 1], xj = poly[j], yj = poly[j + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+/** Squared distance from a point to a mesh's rings (its coastline / borders). */
+function meshDist2(m: Mesh, x: number, y: number, limit2: number): number {
+  const { v, r } = m;
+  let best = limit2;
+  for (let i = 0; i + 1 < r.length; i++) {
+    const s = r[i], e = r[i + 1];
+    for (let j = s; j < e; j++) {
+      const k = j + 1 < e ? j + 1 : s;
+      const ax = v[j * 2], ay = v[j * 2 + 1], bx = v[k * 2], by = v[k * 2 + 1];
+      const dx = bx - ax, dy = by - ay;
+      const l2 = dx * dx + dy * dy;
+      let t = l2 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = ax + t * dx - x, ey = ay + t * dy - y;
+      const d = ex * ex + ey * ey;
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
 
 export class MapView {
   readonly root: HTMLDivElement;
@@ -484,7 +593,7 @@ export class MapView {
   private pins = new Map<string, Pin>();
   private vis = new Map<string, Vis>();
   private labels = new Set<Label>();
-  private nameLabels: Label[] = [];
+  private nameLabels = new Map<string, Label>();
   private pal: Palette = readPalette();
   private brightContext = false;
   private hovered: string | null = null;
@@ -492,15 +601,32 @@ export class MapView {
   private frame = 0;
   private lodTimer = 0;
   private namesTimer = 0;
+  private namesAt = 0;
   private k0 = 1;
   private dpr = 1;
   private cw = 0;
   private ch = 0;
   private moving = false;
   private sized = false;
+  private locked = false;
   private resolveReady!: () => void;
   private ro: ResizeObserver;
   private mo: MutationObserver;
+  // 沖縄 inset: its main islands, magnified, in a framed box at the bottom right (like printed maps of Japan).
+  // insetSrc = the framed area where it really is; insetXF = the full move (scale + shift) at the fitted zoom
+  private insetPref: string | null = null;
+  private insetXF: XF = NO_XF;
+  private insetSrc: Bounds | null = null;
+  private homeK = 0;
+  // clickable sea around island prefectures
+  private zonePrefs: string[] = [];
+  private zones: Zone[] | null = null;
+  // learning-aid colours, search highlights, recap arrows
+  private tints = new Map<string, RGB>();
+  private highlights = new Set<string>();
+  private arrows: Arrow[] = [];
+  /** A place shown magnified in a corner lens while it's too small (or off screen) to see. */
+  private loupe: string | null = null;
   t: ZoomTransform = zoomIdentity;
   readonly ready: Promise<void>;
   insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -510,8 +636,13 @@ export class MapView {
   onRegionClick?: (id: string, ev: MouseEvent) => void;
   onPinClick?: (id: string, ev: MouseEvent) => void;
   onHover?: (id: string | null, ev: PointerEvent) => void;
+  /** a label on the map was double-clicked (詳しく) */
+  /** the user dragged or zoomed the map */
+  onUserMove?: () => void;
   tooltipText?: (id: string) => string;
   nameFor?: (id: string) => string;
+  /** HTML for a name label (furigana); undefined → plain nameFor */
+  nameHtml?: (id: string) => string | undefined;
 
   constructor(parent: HTMLElement) {
     geo();
@@ -539,17 +670,22 @@ export class MapView {
     this.sel = select(this.canvas);
     this.zoom = d3zoom<HTMLCanvasElement, unknown>()
       .clickDistance(6)
-      .on('start', () => { this.moving = true; this.root.classList.add('moving'); })
+      // locked: the mouse can't move the map (buttons / keys / the game still can)
+      .filter((e: MouseEvent & WheelEvent) => !this.locked && (!e.ctrlKey || e.type === 'wheel') && !e.button)
+      // camera moves: pivot zoom / straight glide / gentle fly (see cameraPath), never d3's big swoop for short hops
+      .interpolate(((a: View, b: View) => cameraPath(a, b).at) as never)
+      .on('start', (e) => { this.moving = true; this.root.classList.add('moving'); if (e.sourceEvent) this.onUserMove?.(); })
       .on('zoom', (e) => this.onZoom(e.transform))
       .on('end', () => { this.moving = false; this.root.classList.remove('moving'); this.scheduleLOD(); });
     this.sel.call(this.zoom).on('dblclick.zoom', null);
 
-    this.canvas.addEventListener('click', (ev) => {
-      const pin = this.pinAt(ev.offsetX, ev.offsetY);
-      if (pin) return this.onPinClick?.(pin, ev);
-      const id = this.regionAt(ev.offsetX, ev.offsetY);
-      if (id) this.onRegionClick?.(id, ev);
-    });
+    const clickAt = (x: number, y: number, ev: MouseEvent, skip?: string) => {
+      const pin = this.pinAt(x, y);
+      if (pin) { if (pin !== skip) this.onPinClick?.(pin, ev); return; }
+      const id = this.regionAt(x, y);
+      if (id && id !== skip) this.onRegionClick?.(id, ev);
+    };
+    this.canvas.addEventListener('click', (ev) => clickAt(ev.offsetX, ev.offsetY, ev));
     this.canvas.addEventListener('pointermove', (ev) => {
       if (this.moving || ev.buttons) return;
       const id = this.pinAt(ev.offsetX, ev.offsetY) ?? this.regionAt(ev.offsetX, ev.offsetY);
@@ -571,11 +707,185 @@ export class MapView {
     this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-colors', 'class'] });
   }
 
+  private hideLabel(l: Label): void {
+    if (l.gone) return;
+    l.gone = true;
+    clearTimeout(l.timer);
+    l.el.classList.remove('show');
+    window.setTimeout(() => { l.el.remove(); this.labels.delete(l); }, 300);
+  }
+
   private setHover(id: string | null): void {
     if (id === this.hovered) return;
     this.hovered = id;
-    this.canvas.style.cursor = id ? 'pointer' : '';
+    this.root.classList.toggle('over', !!id);
     this.invalidate();
+  }
+
+  /** Mouse can't drag / zoom the map while locked (clicks always land, even with a shaky hand). */
+  setLocked(on: boolean): void {
+    this.locked = on;
+    this.root.classList.toggle('locked', on);
+  }
+  get isLocked(): boolean { return this.locked; }
+
+  // ------------------------------------------------ inset (沖縄 next to the mainland)
+  /** How far the inset has moved in: 1 at the fitted view and closer, 0 when zoomed well out. */
+  private insetF(k = this.t.k): number {
+    if (!this.insetPref) return 0;
+    const home = this.homeK || this.k0 * 1.1;
+    return smoothstep(home * 0.62, home * 0.9, k);
+  }
+  /** Current placement of a prefecture: the inset glides (and grows) in between zoomed-out and the fitted view. */
+  private xfOf(pref: string | undefined, k = this.t.k): XF {
+    if (!pref || pref !== this.insetPref) return NO_XF;
+    const f = this.insetF(k);
+    if (!f) return NO_XF;
+    const [ox, oy, s] = this.insetXF;
+    return [ox * f, oy * f, 1 + (s - 1) * f];
+  }
+  private shifted(b: Bounds, o: XF): Bounds {
+    const [ox, oy, s] = o;
+    return ox || oy || s !== 1 ? [[b[0][0] * s + ox, b[0][1] * s + oy], [b[1][0] * s + ox, b[1][1] * s + oy]] : b;
+  }
+  private fwd(o: XF, p: readonly number[]): [number, number] { return [p[0] * o[2] + o[0], p[1] * o[2] + o[1]]; }
+  private inv(o: XF, x: number, y: number): [number, number] { return [(x - o[0]) / o[2], (y - o[1]) / o[2]]; }
+
+  /** The inset's frame on screen (CSS px), or null. Zoomed out, the clip opens up so the far islands glide home. */
+  private insetClip(): [number, number, number, number] | null {
+    const f = this.insetF();
+    if (!this.insetSrc || f <= 0) return null;
+    const b = this.shifted(this.insetSrc, this.xfOf(this.insetPref!));
+    const { k, x, y } = this.t;
+    const grow = (1 - f) * (1 - f) * 4000;
+    return [b[0][0] * k + x - grow, b[0][1] * k + y - grow, b[1][0] * k + x + grow, b[1][1] * k + y + grow];
+  }
+  private outsideInset(pref: string, sx: number, sy: number): boolean {
+    if (pref !== this.insetPref) return false;
+    const c = this.insetClip();
+    return !!c && (sx < c[0] || sy < c[1] || sx > c[2] || sy > c[3]);
+  }
+
+  /** Frame the prefecture's main islands (沖縄本島 and the islands around it; 宮古・八重山・大東 stay out), blow
+   *  them up and put them in the empty Pacific at the bottom right of the mainland. */
+  private placeInset(pref: string): void {
+    const g = this.groups.get(pref);
+    const def = this.regionDefs.get(pref);
+    if (!g || !def) { this.insetPref = null; this.insetSrc = null; return; }
+    const gs = geo();
+    const { H } = gs;
+    const c = gs.center(def);
+    let core: Bounds | null = null;
+    for (const id of def.parts) {
+      const b = gs.partBounds(id);
+      if (!b) continue;
+      const mx = (b[0][0] + b[1][0]) / 2, my = (b[0][1] + b[1][1]) / 2;
+      if (Math.hypot(mx - c[0], my - c[1]) > 28) continue; // ~65 km: 沖縄本島 and the islands right next to it
+      core = core ? [[Math.min(core[0][0], b[0][0]), Math.min(core[0][1], b[0][1])], [Math.max(core[1][0], b[1][0]), Math.max(core[1][1], b[1][1])]] : b;
+    }
+    if (!core) core = g.bounds;
+    // land to keep clear of: every municipality's box (a whole prefecture's box is too coarse: 東京都's reaches 小笠原)
+    const land: Bounds[] = [];
+    for (const o of this.groups.values()) {
+      if (o === g) continue;
+      for (const it of [...o.regions, ...o.context]) for (const id of it.def.parts) { const b = gs.partBounds(id); if (b && id !== '13421') land.push(b); }
+    }
+    let main: Bounds | null = null;
+    for (const b of land) main = main ? [[Math.min(main[0][0], b[0][0]), Math.min(main[0][1], b[0][1])], [Math.max(main[1][0], b[1][0]), Math.max(main[1][1], b[1][1])]] : b;
+    if (!main) { this.insetPref = null; this.insetSrc = null; return; }
+    main = [[Math.max(0, main[0][0]), Math.max(0, main[0][1])], [Math.min(W, main[1][0]), Math.min(H, main[1][1])]];
+    const m = 6; // margin inside the frame (source units)
+    const src: Bounds = [[core[0][0] - m, core[0][1] - m], [core[1][0] + m, core[1][1] + m]];
+    const sw = src[1][0] - src[0][0], sh = src[1][1] - src[0][1];
+    const s = Math.max(1, Math.min(5, (W * 0.2) / Math.max(sw, sh)));
+    const w = sw * s, h = sh * s;
+    const pad = W * 0.02;
+    const hits = (x: number, y: number) => {
+      for (const b of land) if (b[1][0] + pad > x && b[0][0] - pad < x + w && b[1][1] + pad > y && b[0][1] - pad < y + h) return true;
+      return false;
+    };
+    // bottom right corner of the mainland's box, nudged up / left until it sits on open sea
+    let x = main[1][0] - w - pad, y = main[1][1] - h - pad;
+    for (let i = 0; i < 60 && hits(x, y); i++) { y -= H * 0.02; if (y < main[0][1]) { y = main[1][1] - h; x -= W * 0.02; } }
+    this.insetPref = pref;
+    this.insetSrc = src;
+    this.insetXF = [x - src[0][0] * s, y - src[0][1] * s, s];
+  }
+
+  // ------------------------------------------------ clickable sea around island groups
+  /** Island groups of each zone prefecture (from the overview mesh), grown into rounded hulls. Built once the
+   *  meshes exist (they come from the workers). */
+  private ensureZones(): Zone[] | null {
+    if (this.zones || !this.zonePrefs.length) return this.zones;
+    const gs = geo();
+    const out: Zone[] = [];
+    const GAP = 9, GROW = 6; // map units (W = 1000 ≈ the width of Japan): ~20 km between islands of a group, ~14 km of sea around
+    for (const pref of this.zonePrefs) {
+      const def = this.regionDefs.get(pref);
+      const m = def && (gs.cachedMesh(def, 'coarse') ?? gs.cachedMesh(def, 'base'));
+      if (!m) return null; // not built yet: try again on a later frame
+      const { v, r } = m;
+      const rings: { b: Bounds; s: number; e: number; a: number }[] = [];
+      for (let i = 0; i + 1 < r.length; i++) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let j = r[i]; j < r[i + 1]; j++) {
+          const x = v[j * 2], y = v[j * 2 + 1];
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+        rings.push({ b: [[x0, y0], [x1, y1]], s: r[i], e: r[i + 1], a: (x1 - x0) * (y1 - y0) });
+      }
+      // union-find on ring boxes closer than GAP
+      const par = rings.map((_, i) => i);
+      const find = (i: number): number => (par[i] === i ? i : (par[i] = find(par[i])));
+      for (let i = 0; i < rings.length; i++) for (let j = i + 1; j < rings.length; j++) {
+        const a = rings[i].b, b = rings[j].b;
+        if (a[0][0] - GAP <= b[1][0] && b[0][0] - GAP <= a[1][0] && a[0][1] - GAP <= b[1][1] && b[0][1] - GAP <= a[1][1]) par[find(i)] = find(j);
+      }
+      const groups = new Map<number, number[]>();
+      rings.forEach((_, i) => { const k = find(i); groups.set(k, [...(groups.get(k) ?? []), i]); });
+      for (const members of groups.values()) {
+        const pts: number[] = [];
+        for (const i of members) for (let j = rings[i].s; j < rings[i].e; j++) pts.push(v[j * 2], v[j * 2 + 1]);
+        const h = hull(pts);
+        const grown: number[] = [];
+        for (let i = 0; i < h.length; i += 2) for (let a = 0; a < 12; a++) grown.push(h[i] + GROW * Math.cos((a * Math.PI) / 6), h[i + 1] + GROW * Math.sin((a * Math.PI) / 6));
+        const poly = hull(grown);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < poly.length; i += 2) {
+          x0 = Math.min(x0, poly[i]); x1 = Math.max(x1, poly[i]); y0 = Math.min(y0, poly[i + 1]); y1 = Math.max(y1, poly[i + 1]);
+        }
+        out.push({ id: pref, poly, b: [[x0, y0], [x1, y1]] });
+      }
+    }
+    return (this.zones = out);
+  }
+
+  /** A click in the sea: the zone prefecture whose island group it is in, if that is also the nearest land. */
+  private zoneAt(vx: number, vy: number): Zone | null {
+    const zones = this.ensureZones();
+    if (!zones) return null;
+    let hit: Zone | null = null;
+    for (const z of zones) {
+      const [x, y] = this.inv(this.xfOf(z.id), vx, vy);
+      if (x < z.b[0][0] || x > z.b[1][0] || y < z.b[0][1] || y > z.b[1][1] || !inPoly(z.poly, x, y)) continue;
+      hit = z;
+      break;
+    }
+    if (!hit) return null;
+    // nearest coast among the prefectures around the click (another prefecture's shore closer by → not this one)
+    const gs = geo();
+    const R = 40;
+    let best = Infinity, bestId: string | null = null;
+    for (const def of this.regionList) {
+      const [x, y] = this.inv(this.xfOf(def.pref), vx, vy);
+      const b = gs.bounds(def);
+      if (x < b[0][0] - R || x > b[1][0] + R || y < b[0][1] - R || y > b[1][1] + R) continue;
+      const m = gs.cachedMesh(def, 'coarse') ?? gs.cachedMesh(def, 'base');
+      if (!m) continue;
+      const d = meshDist2(m, x, y, best);
+      if (d < best) { best = d; bestId = def.id; }
+    }
+    return bestId === null || bestId === hit.id ? hit : null;
   }
 
   private resize(): void {
@@ -614,6 +924,13 @@ export class MapView {
     this.hovered = null;
     this.selected = null;
     this.brightContext = !!scene.brightContext;
+    this.zonePrefs = scene.zones ?? [];
+    this.zones = null;
+    this.tints.clear();
+    this.highlights.clear();
+    this.arrows = [];
+    this.loupe = null;
+    this.homeK = 0;
     const gs = geo();
     const add = (defs: RegionDef[] | undefined, layer: Item['layer']) => {
       for (const def of defs ?? []) {
@@ -633,6 +950,8 @@ export class MapView {
     add(scene.regions, 'regions');
     add(scene.outlines, 'outlines');
     this.regionList = [...this.regionDefs.values()];
+    if (scene.inset) this.placeInset(scene.inset);
+    else { this.insetPref = null; this.insetSrc = null; }
     if (this.glr) {
       // keep drawing the previous scene's land per prefecture until its replacement is built (no blank flash)
       for (const [pref, g] of old) {
@@ -729,15 +1048,28 @@ export class MapView {
   }
 
   hasRegion(id: string): boolean { return this.regionDefs.has(id); }
+  hasPin(id: string): boolean { return this.pins.has(id); }
+  regionIds(): string[] { return [...this.regionDefs.keys()]; }
 
   // ------------------------------------------------ rendering
   invalidate(): void {
     if (!this.frame) this.frame = requestAnimationFrame((now) => this.draw(now));
   }
 
-  private displayed(id: string, now: number, base: RGB): { c: RGB; busy: boolean } {
+  /** Resting colour of a region: its learning-aid tint, a search highlight, or plain land. */
+  private baseOf(id: string, land: RGB): RGB {
+    const t = this.tints.get(id);
+    if (this.highlights.size) {
+      if (this.highlights.has(id)) return mix(this.pal.main, t ?? land, 0.75);
+      return t ? mix(t, this.pal.dim, 0.35) : land;
+    }
+    return t ?? land;
+  }
+
+  private displayed(id: string, now: number, land: RGB): { c: RGB; busy: boolean } {
     const v = this.vis.get(id);
     const p = this.pal;
+    const base = this.regionDefs.has(id) ? this.baseOf(id, land) : land;
     let busy = false;
     const target = (s: VisualState | null): RGB =>
       s === 'correct' ? p.correct : s === 'wrong' ? p.wrong : s === 'selected' ? p.main : s === 'revealed' ? p.revealed : base;
@@ -780,47 +1112,75 @@ export class MapView {
     const gs = geo();
     let busy = false;
     const visible: Group[] = [];
-    for (const g of this.groups.values()) if (inView(g.bounds)) visible.push(g);
+    for (const g of this.groups.values()) if (inView(this.shifted(g.bounds, this.xfOf(g.pref)))) visible.push(g);
     const pathOf = (def: RegionDef) => gs.path2d(def, this.groups.get(def.pref)?.level ?? 'base') ?? gs.path2d(def, 'base');
+    // the inset prefecture is drawn moved, scaled and clipped to its frame
+    const clip = this.insetClip();
+    let clipped = false, lw = px;
+    const at = (pref: string) => {
+      const inset = !!clip && pref === this.insetPref;
+      if (clipped && !inset) { ctx.restore(); clipped = false; }
+      if (inset && !clipped) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.beginPath();
+        ctx.rect(clip![0], clip![1], clip![2] - clip![0], clip![3] - clip![1]);
+        ctx.clip();
+        clipped = true;
+      }
+      const [ox, oy, s] = this.xfOf(pref);
+      ctx.setTransform(dpr * k * s, 0, 0, dpr * k * s, dpr * (x + ox * k), dpr * (y + oy * k));
+      ctx.lineWidth = lw / s;
+    };
 
     // 1) land, one fill per prefecture
     ctx.fillStyle = css(this.brightContext ? p.land : p.dim);
-    for (const g of visible) if (g.ctxPath) ctx.fill(g.ctxPath);
+    for (const g of visible) if (g.ctxPath) { at(g.pref); ctx.fill(g.ctxPath); }
     ctx.fillStyle = css(p.land);
-    for (const g of visible) if (g.regPath) ctx.fill(g.regPath);
+    for (const g of visible) if (g.regPath) { at(g.pref); ctx.fill(g.regPath); }
 
     // 2) regions with a colour / animation, then selected + hovered on top
-    const special = new Set<string>();
-    for (const [id, v] of this.vis) if (v.state || v.anim || v.flash || v.pop) special.add(id);
-    if (this.selected) special.add(this.selected);
-    if (this.hovered && !this.moving) special.add(this.hovered);
-    for (const id of special) {
+    for (const id of this.specialIds()) {
       const def = this.regionDefs.get(id);
-      if (!def || !inView(gs.bounds(def))) continue;
+      if (!def || !inView(this.shifted(gs.bounds(def), this.xfOf(def.pref)))) continue;
       const path = pathOf(def);
       if (!path) continue;
       const { c, busy: b } = this.displayed(id, now, p.land);
       busy ||= b;
+      at(def.pref);
       ctx.fillStyle = css(c);
       ctx.fill(path);
     }
 
     // 3) borders
     ctx.strokeStyle = css(p.bg);
-    ctx.lineWidth = 0.6 * px;
-    for (const g of visible) if (g.ctxPath) ctx.stroke(g.ctxPath);
-    ctx.lineWidth = 0.8 * px;
-    for (const g of visible) if (g.regPath) ctx.stroke(g.regPath);
+    lw = 0.6 * px;
+    for (const g of visible) if (g.ctxPath) { at(g.pref); ctx.stroke(g.ctxPath); }
+    lw = 0.8 * px;
+    for (const g of visible) if (g.regPath) { at(g.pref); ctx.stroke(g.regPath); }
     ctx.strokeStyle = css(p.sub, 0.9);
-    ctx.lineWidth = 1.4 * px;
+    lw = 1.4 * px;
     for (const g of visible) for (const it of g.outlines) {
       const path = pathOf(it.def);
-      if (path) ctx.stroke(path);
+      if (path) { at(g.pref); ctx.stroke(path); }
     }
+    if (clipped) ctx.restore();
 
-    // 4) pins (screen space)
+    // 4) pins, inset frame, sea zones, arrows (screen space)
     busy = this.drawPins(now) || busy;
+    this.drawOverlay2D();
     if (busy) this.invalidate();
+  }
+
+  /** Regions drawn in their own colour this frame: states / animations, tints, highlights, selected, hovered. */
+  private specialIds(): Set<string> {
+    const special = new Set<string>();
+    for (const id of this.tints.keys()) special.add(id);
+    for (const id of this.highlights) special.add(id);
+    for (const [id, v] of this.vis) if (v.state || v.anim || v.flash || v.pop) special.add(id);
+    if (this.selected) special.add(this.selected);
+    if (this.hovered && !this.moving) special.add(this.hovered);
+    return special;
   }
 
   private drawGL(now: number): void {
@@ -828,21 +1188,21 @@ export class MapView {
     const p = this.pal;
     const vx0 = -x / k, vy0 = -y / k, vx1 = (this.cw - x) / k, vy1 = (this.ch - y) / k;
     const inView = (b: Bounds) => !(b[1][0] < vx0 || b[0][0] > vx1 || b[1][1] < vy0 || b[0][1] > vy1);
-    const gs = geo();
     let busy = false;
     const visible: GLGroup[] = [];
+    const clip = this.insetClip();
     for (const g of this.groups.values()) {
       const gl = g.gl ?? this.retired.get(g.pref);
-      if (gl && inView(g.bounds)) visible.push(gl);
+      if (!gl) continue;
+      const o = this.xfOf(g.pref);
+      gl.xf = o === NO_XF ? undefined : o;
+      gl.clip = g.pref === this.insetPref && clip ? clip : undefined;
+      if (inView(this.shifted(g.bounds, o))) visible.push(gl);
     }
-    const special = new Set<string>();
-    for (const [id, v] of this.vis) if (v.state || v.anim || v.flash || v.pop) special.add(id);
-    if (this.selected) special.add(this.selected);
-    if (this.hovered && !this.moving) special.add(this.hovered);
     const specials: { group: GLGroup; id: string; color: [number, number, number, number] }[] = [];
-    for (const id of special) {
+    for (const id of this.specialIds()) {
       const def = this.regionDefs.get(id);
-      if (!def || !inView(gs.bounds(def))) continue;
+      if (!def) continue; // (not culled to the view: the lens may show it)
       const g = this.groups.get(def.pref)?.gl;
       if (!g) continue;
       const { c, busy: b } = this.displayed(id, now, p.land);
@@ -850,16 +1210,115 @@ export class MapView {
       specials.push({ group: g, id, color: [c[0] / 255, c[1] / 255, c[2] / 255, 1] });
     }
     const f = (c: RGB, a = 1): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, a];
-    this.glr!.render(
-      { k, x, y, dpr: this.dpr, w: this.glCanvas.width, h: this.glCanvas.height },
-      visible, specials,
-      { context: f(this.brightContext ? p.land : p.dim), land: f(p.land), border: f(p.bg), outline: f(p.sub, 0.9) },
-    );
+    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(p.land), border: f(p.bg), outline: f(p.sub, 0.9) };
+    const view = { k, x, y, dpr: this.dpr, w: this.glCanvas.width, h: this.glCanvas.height };
+    this.glr!.render(view, visible, specials, colors);
+    // the lens: the same scene again, real geography, zoomed in on the place, in a box in the corner
+    const lens = this.lensView();
+    if (lens) {
+      const { rect, t } = lens;
+      const lx0 = -t.x / t.k, ly0 = -t.y / t.k, lx1 = (this.cw - t.x) / t.k, ly1 = (this.ch - t.y) / t.k;
+      const inLens = (b: Bounds) => !(b[1][0] < lx0 || b[0][0] > lx1 || b[1][1] < ly0 || b[0][1] > ly1);
+      const groups: GLGroup[] = [];
+      for (const g of this.groups.values()) { const gl = g.gl ?? this.retired.get(g.pref); if (gl && inLens(g.bounds)) groups.push(gl); }
+      this.glr!.render({ ...view, k: t.k, x: t.x, y: t.y }, groups, specials, colors, { rect, bg: f(p.bg) });
+    }
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     busy = this.drawPins(now) || busy;
+    this.drawOverlay2D();
     if (busy) this.invalidate();
+  }
+
+  /** Screen-space extras on the 2D canvas: the inset's frame, recap arrows. */
+  private drawOverlay2D(): void {
+    const ctx = this.ctx;
+    const p = this.pal;
+    const { k, x, y } = this.t;
+    const dpr = this.dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const sx = (vx: number) => vx * k + x, sy = (vy: number) => vy * k + y;
+    // inset frame
+    const clip = this.insetClip();
+    const f = this.insetF();
+    if (clip && f > 0.02) {
+      const [x0, y0, x1, y1] = clip;
+      ctx.beginPath();
+      ctx.roundRect(x0, y0, x1 - x0, y1 - y0, 10);
+      ctx.fillStyle = css(p.sub, 0.05 * f);
+      ctx.fill();
+      ctx.strokeStyle = css(p.sub, 0.4 * f);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([]);
+      ctx.stroke();
+    }
+    // the lens frame, and a ring on the place itself with a faint line to the lens
+    const lens = this.lensView();
+    if (lens) {
+      const [x0, y0, x1, y1] = lens.rect;
+      if (lens.at) {
+        const [ax, ay] = lens.at;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(x0 + 6, y0 + 6);
+        ctx.strokeStyle = css(p.main, 0.35);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(ax, ay, 9, 0, Math.PI * 2);
+        ctx.strokeStyle = css(p.main, 0.9);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.roundRect(x0, y0, x1 - x0, y1 - y0, 12);
+      ctx.strokeStyle = css(p.main, 0.8);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      // magnifier mark in the corner
+      ctx.beginPath();
+      ctx.arc(x0 + 16, y0 + 15, 5, 0, Math.PI * 2);
+      ctx.moveTo(x0 + 19.6, y0 + 18.6);
+      ctx.lineTo(x0 + 24, y0 + 23);
+      ctx.strokeStyle = css(p.main, 0.9);
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+    // recap arrows: from where you clicked to where the place really is
+    if (this.arrows.length) {
+      const YOU: RGB = [242, 192, 55]; // the colour your clicks are tinted with (yellow), so it reads on red land
+      ctx.lineCap = 'round';
+      for (const a of this.arrows) {
+        const from = this.centerOf(a.from), to = this.centerOf(a.to);
+        if (!from || !to) continue;
+        const x0 = sx(from[0]), y0 = sy(from[1]), x1 = sx(to[0]), y1 = sy(to[1]);
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        if (len < 6) continue;
+        // a gentle arc so arrows that cross don't hide each other
+        const mx = (x0 + x1) / 2 - ((y1 - y0) / len) * len * 0.18, my = (y0 + y1) / 2 + ((x1 - x0) / len) * len * 0.18;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(mx, my, x1, y1);
+        ctx.strokeStyle = css(p.bg, 0.7);
+        ctx.lineWidth = 5;
+        ctx.stroke();
+        ctx.strokeStyle = css(YOU, 0.95);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        const ang = Math.atan2(y1 - my, x1 - mx);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x1 - 9 * Math.cos(ang - 0.45), y1 - 9 * Math.sin(ang - 0.45));
+        ctx.lineTo(x1 - 9 * Math.cos(ang + 0.45), y1 - 9 * Math.sin(ang + 0.45));
+        ctx.closePath();
+        ctx.fillStyle = css(YOU, 0.95);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x0, y0, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
   /** Landmark pins in screen space on the 2D canvas. Returns true while animating. */
@@ -903,13 +1362,17 @@ export class MapView {
     const [vx, vy] = this.t.invert([sx, sy]);
     const gs = geo();
     for (const def of this.regionList) {
+      if (this.outsideInset(def.pref, sx, sy)) continue;
+      const [x, y] = this.inv(this.xfOf(def.pref), vx, vy);
       const b = gs.bounds(def);
-      if (vx < b[0][0] || vx > b[1][0] || vy < b[0][1] || vy > b[1][1]) continue;
+      if (x < b[0][0] || x > b[1][0] || y < b[0][1] || y > b[1][1]) continue;
       const lvl = this.groups.get(def.pref)?.level ?? 'base';
       const path = this.glr ? gs.hitPath(def, lvl) : gs.path2d(def, lvl) ?? gs.path2d(def, 'base');
-      if (path && this.hit.isPointInPath(path, vx, vy)) return def.id;
+      if (path && this.hit.isPointInPath(path, x, y)) return def.id;
     }
-    return null;
+    // the sea around an island prefecture counts as that prefecture
+    const z = this.zonePrefs.length ? this.zoneAt(vx, vy)?.id ?? null : null;
+    return z && !this.outsideInset(z, sx, sy) ? z : null;
   }
 
   private pinAt(sx: number, sy: number): string | null {
@@ -928,17 +1391,32 @@ export class MapView {
 
   // ------------------------------------------------ zoom / view
   private onZoom(t: ZoomTransform): void {
+    const insetMoved = this.insetPref && this.insetF(t.k) !== this.insetF(this.t.k);
     this.t = t;
     for (const l of this.labels) this.placeLabel(l);
+    for (const l of this.nameLabels.values()) this.placeLabel(l);
+    // names follow the map while it moves; which ones are shown is refreshed a few times a second
+    if (this.showNames && this.moving && performance.now() - this.namesAt > 140) this.renderNames();
+    if (insetMoved) this.hovered = null;
     this.invalidate();
   }
 
-  private apply(t: ZoomTransform, duration: number): void {
-    if (duration > 0 && config.smoothZoom) this.sel.transition().duration(duration).call(this.zoom.transform, t);
-    else this.sel.call(this.zoom.transform, t);
+  private viewOf(t: ZoomTransform): View {
+    const w = Math.max(this.cw, this.ch);
+    return [(this.cw / 2 - t.x) / t.k, (this.ch / 2 - t.y) / t.k, w / t.k];
   }
 
-  fitBounds(b: Bounds, duration = 650, pad = 40, maxRel = 120): void {
+  /** Animate to `t`. Longer moves get a duration that fits the distance (see cameraPath); short UI nudges keep theirs. */
+  private apply(t: ZoomTransform, duration: number): void {
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (duration > 0 && config.smoothZoom && !reduce) {
+      const ms = duration >= 300 ? cameraPath(this.viewOf(this.t), this.viewOf(t)).ms : duration;
+      this.sel.transition().duration(ms).ease(easeInOutSine).call(this.zoom.transform, t);
+    } else this.sel.call(this.zoom.transform, t);
+  }
+
+  /** The transform that fits `b` into the unobstructed view (and its zoom). */
+  private fitTransform(b: Bounds, pad = 40, maxRel = 120): ZoomTransform {
     const { top, right, bottom, left } = this.insets;
     const w = Math.max(100, this.cw - left - right);
     const h = Math.max(100, this.ch - top - bottom);
@@ -947,26 +1425,140 @@ export class MapView {
     const k = Math.min(Math.min((w - pad * 2) / bw, (h - pad * 2) / bh), this.k0 * maxRel);
     const cx = (b[0][0] + b[1][0]) / 2;
     const cy = (b[0][1] + b[1][1]) / 2;
-    this.apply(zoomIdentity.translate(left + w / 2 - k * cx, top + h / 2 - k * cy).scale(k), duration);
+    return zoomIdentity.translate(left + w / 2 - k * cx, top + h / 2 - k * cy).scale(k);
+  }
+
+  fitBounds(b: Bounds, duration = 650, pad = 40, maxRel = 120): number {
+    const t = this.fitTransform(b, pad, maxRel);
+    this.apply(t, duration);
+    return t.k;
+  }
+
+  /** The whole scene (the inset counted where it sits when zoomed in to the fitted view). */
+  private allBounds(): Bounds {
+    let b: Bounds | null = null;
+    const ext = (a: Bounds | null, c: Bounds): Bounds => (a ? [[Math.min(a[0][0], c[0][0]), Math.min(a[0][1], c[0][1])], [Math.max(a[1][0], c[1][0]), Math.max(a[1][1], c[1][1])]] : c);
+    const gs = geo();
+    for (const g of this.groups.values()) {
+      if (!(g.regions.length || !this.regionDefs.size)) continue;
+      if (g.pref === this.insetPref) { b = ext(b, this.shifted(this.insetSrc ?? g.bounds, this.insetXF)); continue; }
+      // the municipalities' boxes, 小笠原 left out (it would leave a band of empty sea under the map)
+      let gb: Bounds | null = null;
+      for (const it of g.regions.length ? g.regions : g.context) for (const id of it.def.parts) {
+        if (id === '13421') continue;
+        const pb = gs.partBounds(id);
+        if (pb) gb = ext(gb, pb);
+      }
+      b = ext(b, gb ?? g.bounds);
+    }
+    if (this.pins.size && !this.regionDefs.size) for (const p of this.pins.values()) b = ext(b, [[p.px, p.py], [p.px, p.py]]);
+    const { H } = gs;
+    if (!b) b = [[0, 0], [W, H]];
+    return [[Math.max(b[0][0], 0), Math.max(b[0][1], 0)], [Math.min(b[1][0], W), Math.min(b[1][1], H)]];
   }
 
   fitAll(duration = 650, pad = 30): void {
-    let b: Bounds | null = null;
-    const ext = (a: Bounds | null, c: Bounds): Bounds => (a ? [[Math.min(a[0][0], c[0][0]), Math.min(a[0][1], c[0][1])], [Math.max(a[1][0], c[1][0]), Math.max(a[1][1], c[1][1])]] : c);
-    for (const g of this.groups.values()) if (g.regions.length || !this.regionDefs.size) b = ext(b, g.bounds);
-    if (this.pins.size && !this.regionDefs.size) for (const p of this.pins.values()) b = ext(b, [[p.px, p.py], [p.px, p.py]]);
-    const { H } = geo();
-    if (!b) b = [[0, 0], [W, H]];
-    b = [[Math.max(b[0][0], 0), Math.max(b[0][1], 0)], [Math.min(b[1][0], W), Math.min(b[1][1], H)]];
+    const b = this.allBounds();
+    if (this.insetPref) {
+      // the inset's box is already in its "in" place; make that the view the inset is tuned to
+      this.homeK = this.fitTransform(b, pad).k;
+    }
     this.fitBounds(b, duration, pad);
   }
+
+  /** Zoom of the fitted whole-scene view. */
+  get homeZoom(): number { return this.homeK || this.fitTransform(this.allBounds(), 30).k; }
+
+  /** Magnify this place in a corner lens whenever it is too small to see (or off screen); null = no lens. */
+  setLoupe(id: string | null): void {
+    if (id === this.loupe) return;
+    this.loupe = id && this.regionDefs.has(id) ? id : null;
+    this.scheduleLOD();
+    this.invalidate();
+  }
+
+  /** Main-body span (map units) of a region: far-flung islands (小笠原 of 東京都) don't count. */
+  private spanOf(def: RegionDef): number {
+    const b = geo().bounds(def);
+    const main = Math.sqrt(geo().mainArea(def)) * 1.6;
+    return Math.max(Math.min(Math.max(b[1][0] - b[0][0], b[1][1] - b[0][1]), main * 2.2), 2);
+  }
+
+  /** Where the lens sits (CSS px) and the view inside it, when it's needed this frame. */
+  private lensView(): { rect: [number, number, number, number]; t: { k: number; x: number; y: number }; at: [number, number] | null } | null {
+    if (!this.loupe || !this.glr) return null;
+    const def = this.regionDefs.get(this.loupe);
+    if (!def) return null;
+    const span = this.spanOf(def);
+    const c = this.centerOf(this.loupe);
+    const sc = c ? this.t.apply(c) : null;
+    const onScreen = !!sc && sc[0] > 0 && sc[1] > 0 && sc[0] < this.cw && sc[1] < this.ch;
+    if (onScreen && span * this.xfOf(def.pref)[2] * this.t.k >= 22) return null; // big enough to see as it is
+    const size = Math.round(Math.max(150, Math.min(240, Math.min(this.cw, this.ch) * 0.28)));
+    const x1 = this.cw - 76, y1 = this.ch - 28 - this.insets.bottom;
+    const rect: [number, number, number, number] = [x1 - size, y1 - size, x1, y1];
+    const k = Math.min((size * 0.5) / span, this.k0 * 120);
+    const g = geo().center(def);
+    return { rect, t: { k, x: x1 - size / 2 - g[0] * k, y: y1 - size / 2 - g[1] * k }, at: onScreen ? [sc![0], sc![1]] : null };
+  }
+
+  /** Centre a place in the unobstructed view. The zoom stays as it is unless the place would be too small to read
+   *  or too big to see whole, so moving from question to question is mostly a calm pan. */
+  centerOn(id: string, duration = 650): void {
+    const def = this.regionDefs.get(id);
+    const pin = this.pins.get(id);
+    if (!def && !pin) return;
+    const { top, right, bottom, left } = this.insets;
+    const w = Math.max(100, this.cw - left - right), h = Math.max(100, this.ch - top - bottom);
+    let k = this.t.k;
+    if (def) {
+      const span = this.spanOf(def) * (def.pref === this.insetPref ? this.insetXF[2] : 1);
+      const lo = Math.min(w, h) * 0.12, hi = Math.min(w, h) * 0.5;
+      if (span * k < lo) k = lo / span;
+      else if (span * k > hi) k = hi / span;
+      k = Math.max(this.homeZoom * 0.95, Math.min(k, this.k0 * 120));
+    } else k = Math.max(k, this.homeZoom * 2);
+    const [cx, cy] = this.fwd(def ? this.xfOf(def.pref, k) : NO_XF, def ? geo().center(def) : [pin!.px, pin!.py]);
+    this.apply(zoomIdentity.translate(left + w / 2 - k * cx, top + h / 2 - k * cy).scale(k), duration);
+  }
+
+  /** Glide so that a place is centred and fills about `fill` of the view, zooming by at most `maxStep`× from
+   *  where the map is now (gentler on the eyes). */
+  focusOn(id: string, opts: { fill?: number; maxStep?: number; duration?: number } = {}): void {
+    const def = this.regionDefs.get(id);
+    const pin = this.pins.get(id);
+    if (!def && !pin) return;
+    const fill = opts.fill ?? 0.35, maxStep = opts.maxStep ?? 4;
+    let span = 12;
+    if (def) {
+      // a region with far-flung islands (東京都) is framed on its main body
+      const b = geo().bounds(def);
+      const main = Math.sqrt(geo().mainArea(def)) * 1.6;
+      span = Math.max(Math.min(Math.max(b[1][0] - b[0][0], b[1][1] - b[0][1]), main * 2.2), 4);
+      if (def.pref === this.insetPref) span = Math.min(span, main * 2.2) * this.insetXF[2];
+    }
+    const { top, right, bottom, left } = this.insets;
+    const w = Math.max(100, this.cw - left - right), h = Math.max(100, this.ch - top - bottom);
+    let k = (Math.min(w, h) * fill) / span;
+    k = Math.max(this.t.k / maxStep, Math.min(this.t.k * maxStep, k, this.k0 * 120));
+    // keep the inset where it is while focusing on it (it only slides home below the fitted zoom)
+    if (def && def.pref === this.insetPref) k = Math.max(k, this.homeZoom * 0.92);
+    const raw = def ? geo().center(def) : [pin!.px, pin!.py];
+    const [cx, cy] = this.fwd(def ? this.xfOf(def.pref, k) : NO_XF, raw);
+    const t = zoomIdentity.translate(left + w / 2 - k * cx, top + h / 2 - k * cy).scale(k);
+    this.apply(t, opts.duration ?? 650);
+  }
+
+  /** Current view, to come back to later (see restoreView). */
+  saveView(): ZoomTransform { return this.t; }
+  restoreView(t: ZoomTransform, duration = 650): void { this.apply(t, duration); }
 
   fitRegions(ids: string[], duration = 650, pad = 50, maxRel = 120): void {
     const gs = geo();
     let b: Bounds | null = null;
     for (const id of ids) {
       const def = this.regionDefs.get(id);
-      let rb: Bounds | null = def ? gs.bounds(def) : null;
+      let rb: Bounds | null = def ? this.shifted(def.pref === this.insetPref && this.insetSrc ? this.insetSrc : gs.bounds(def), this.xfOf(def.pref, this.homeZoom)) : null;
       const p = this.pins.get(id);
       if (p) rb = [[p.px - 2, p.py - 2], [p.px + 2, p.py + 2]];
       if (!rb) continue;
@@ -1013,11 +1605,22 @@ export class MapView {
     return Math.max(b[1][0] - b[0][0], b[1][1] - b[0][1]) * this.t.k;
   }
 
+  /** Where a place's label sits on the map right now (the inset's shift included). */
   centerOf(id: string): [number, number] | null {
     const def = this.regionDefs.get(id);
-    if (def) return geo().center(def);
+    if (def) {
+      return this.fwd(this.xfOf(def.pref), geo().center(def));
+    }
     const p = this.pins.get(id);
     return p ? [p.px, p.py] : null;
+  }
+
+  /** Label anchor before any inset shift, plus the prefecture whose shift applies. */
+  private anchorOf(id: string): { at: [number, number]; pref?: string } | null {
+    const def = this.regionDefs.get(id);
+    if (def) return { at: geo().center(def), pref: def.pref };
+    const p = this.pins.get(id);
+    return p ? { at: [p.px, p.py] } : null;
   }
 
   // ------------------------------------------------ level of detail
@@ -1033,7 +1636,8 @@ export class MapView {
   /** Level each group should have at the current zoom: overview → base → detail for the prefectures in view. */
   private lodTargets(): (g: Group) => Level {
     const rel = this.t.k / this.k0;
-    if (rel < COARSE_REL) return () => 'coarse';
+    const lp0 = this.loupe ? this.regionDefs.get(this.loupe)?.pref : undefined;
+    if (rel < COARSE_REL) return (g) => (g.pref === lp0 ? 'base' : 'coarse');
     const [x0, y0] = this.t.invert([0, 0]);
     const [x1, y1] = this.t.invert([this.cw, this.ch]);
     // prefectures well outside the view stay on the cheap overview geometry until panned to
@@ -1043,7 +1647,7 @@ export class MapView {
     if (rel >= DETAIL_REL) {
       const cand: [string, number][] = [];
       for (const [pref, g] of this.groups) {
-        const b = g.bounds;
+        const b = this.shifted(g.bounds, this.xfOf(pref));
         if (b[1][0] < x0 || b[0][0] > x1 || b[1][1] < y0 || b[0][1] > y1) continue;
         const ix = Math.min(b[1][0], x1) - Math.max(b[0][0], x0);
         const iy = Math.min(b[1][1], y1) - Math.max(b[0][1], y0);
@@ -1051,7 +1655,8 @@ export class MapView {
       }
       cand.sort((a, b) => b[1] - a[1]).slice(0, MAX_DETAIL_PREFS).forEach(([p]) => detail.add(p));
     }
-    return (g) => (detail.has(g.pref) ? 'detail' : near(g.bounds) ? 'base' : 'coarse');
+    const lp = this.loupe ? this.regionDefs.get(this.loupe)?.pref : undefined;
+    return (g) => (detail.has(g.pref) ? 'detail' : g.pref === lp || near(this.shifted(g.bounds, this.xfOf(g.pref))) ? 'base' : 'coarse');
   }
 
   private updateLOD(): void {
@@ -1110,32 +1715,40 @@ export class MapView {
 
   // ------------------------------------------------ labels
   private placeLabel(l: Label): void {
-    const [x, y] = this.t.apply(l.at);
-    l.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+    const [ax, ay] = this.fwd(this.xfOf(l.pref), l.at);
+    const x = ax * this.t.k + this.t.x;
+    // pin labels float a fixed number of pixels above the pin
+    const y = ay * this.t.k + this.t.y - (l.pref === undefined && l.id && this.pins.has(l.id) ? 16 : 0);
+    l.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
   }
 
-  showLabel(id: string, html: string, kind: 'info' | 'wrong' | 'correct' | 'answer' | 'strike' = 'info', ms = config.labelTime): void {
-    const at = this.centerOf(id);
-    if (!at) return;
+  /** Pop a label over a place. `ms` = how long it stays (Infinity = until cleared). Labels never take the mouse. */
+  showLabel(id: string, html: string, kind: 'info' | 'wrong' | 'correct' | 'answer' | 'strike' | 'recap' = 'info', ms = config.labelTime): void {
+    const a = this.anchorOf(id);
+    if (!a) return;
+    // one label per place: a new one replaces the old
+    for (const o of this.labels) if (o.id === id && !o.gone) this.hideLabel(o);
     const el = document.createElement('div');
     el.className = `map-label ${kind}`;
+    el.dataset.id = id;
     el.innerHTML = html;
     this.overlay.append(el);
-    const l: Label = { el, at: this.pins.has(id) ? [at[0], at[1] - 16 / this.t.k] : at };
+    const l: Label = { el, at: a.at, pref: a.pref, id, ms };
     this.labels.add(l);
     this.placeLabel(l);
     requestAnimationFrame(() => el.classList.add('show'));
-    window.setTimeout(() => {
-      el.classList.remove('show');
-      window.setTimeout(() => { el.remove(); this.labels.delete(l); }, 300);
-    }, ms);
+    if (isFinite(ms)) l.timer = window.setTimeout(() => this.hideLabel(l), ms);
+  }
+
+  hideLabelFor(id: string): void {
+    for (const l of this.labels) if (l.id === id) this.hideLabel(l);
   }
 
   clearLabels(): void {
-    for (const l of this.labels) l.el.remove();
+    for (const l of this.labels) { clearTimeout(l.timer); l.el.remove(); }
     this.labels.clear();
-    for (const l of this.nameLabels) l.el.remove();
-    this.nameLabels = [];
+    for (const l of this.nameLabels.values()) l.el.remove();
+    this.nameLabels.clear();
   }
 
   setShowNames(on: boolean): void {
@@ -1143,41 +1756,90 @@ export class MapView {
     this.renderNames();
   }
 
-  /** Permanent name labels (自由探索) – rebuilt after each pan/zoom, hidden while moving. */
+  /** Permanent name labels (自由探索). Kept by place: names that stay on screen just move with the map; names
+   *  that come or go fade in / out, so a drag never blanks them. */
   renderNames(): void {
-    for (const l of this.nameLabels) l.el.remove();
-    this.nameLabels = [];
-    if (!this.showNames) return;
+    this.namesAt = performance.now();
+    if (!this.showNames) {
+      for (const l of this.nameLabels.values()) this.fadeName(l);
+      this.nameLabels.clear();
+      return;
+    }
     const gs = geo();
     const k = this.t.k;
-    const out: { id: string; at: [number, number]; size: number; pin?: boolean }[] = [];
+    const out: { id: string; at: [number, number]; pref?: string; size: number; pin?: boolean }[] = [];
+    const m = 40; // keep names just off screen so they are already there when panned in
     for (const [id, def] of this.regionDefs) {
-      const side = Math.sqrt(gs.mainArea(def)) * k;
+      const o = this.xfOf(def.pref);
+      const side = Math.sqrt(gs.mainArea(def)) * k * o[2];
       if (side < 34) continue;
       const c = gs.center(def);
-      const [x, y] = this.t.apply(c);
-      if (x < -20 || y < -20 || x > this.cw + 20 || y > this.ch + 20) continue;
-      out.push({ id, at: c, size: side });
+      const [cx, cy] = this.fwd(o, c);
+      const x = cx * k + this.t.x, y = cy * k + this.t.y;
+      if (this.outsideInset(def.pref, x, y)) continue;
+      if (x < -m || y < -m || x > this.cw + m || y > this.ch + m) continue;
+      out.push({ id, at: c, pref: def.pref, size: side });
     }
     if (k / this.k0 >= 4) {
       for (const [id, p] of this.pins) {
         const [x, y] = this.t.apply([p.px, p.py]);
-        if (x < 0 || y < 0 || x > this.cw || y > this.ch) continue;
-        out.push({ id, at: [p.px, p.py - 16 / k], size: 1, pin: true });
+        if (x < -m || y < -m || x > this.cw + m || y > this.ch + m) continue;
+        out.push({ id, at: [p.px, p.py], size: 1, pin: true });
       }
     }
     out.sort((a, b) => b.size - a.size);
+    const keep = new Set<string>();
     const frag = document.createDocumentFragment();
     for (const o of out.slice(0, 450)) {
-      const el = document.createElement('div');
-      el.className = 'name-label' + (o.pin ? ' pin-name' : '');
-      el.textContent = this.nameFor?.(o.id) ?? o.id;
-      frag.append(el);
-      const l: Label = { el, at: o.at };
+      keep.add(o.id);
+      let l = this.nameLabels.get(o.id);
+      if (!l) {
+        const el = document.createElement('div');
+        el.className = 'name-label' + (o.pin ? ' pin-name' : '');
+        const html = this.nameHtml?.(o.id);
+        if (html !== undefined) el.innerHTML = html;
+        else el.textContent = this.nameFor?.(o.id) ?? o.id;
+        frag.append(el);
+        l = { el, at: o.at, pref: o.pref, id: o.id };
+        this.nameLabels.set(o.id, l);
+        requestAnimationFrame(() => l!.el.classList.add('show'));
+      }
       this.placeLabel(l);
-      this.nameLabels.push(l);
     }
     this.overlay.append(frag);
+    for (const [id, l] of this.nameLabels) if (!keep.has(id)) { this.fadeName(l); this.nameLabels.delete(id); }
+  }
+
+  /** Redraw every name label's text (after the furigana toggle, say). */
+  refreshNames(): void {
+    for (const l of this.nameLabels.values()) l.el.remove();
+    this.nameLabels.clear();
+    this.renderNames();
+  }
+
+  private fadeName(l: Label): void {
+    l.el.classList.remove('show');
+    window.setTimeout(() => l.el.remove(), 250);
+  }
+
+  // ------------------------------------------------ learning aids
+  /** Colour regions (learning-aid views); null clears. */
+  setTints(t: Map<string, string> | null): void {
+    this.tints.clear();
+    if (t) for (const [id, c] of t) if (this.regionDefs.has(id)) this.tints.set(id, hex(c));
+    this.invalidate();
+  }
+
+  /** Emphasise these regions (search results); the rest stay as they are. */
+  setHighlights(ids: Iterable<string>): void {
+    this.highlights = new Set([...ids].filter((id) => this.regionDefs.has(id) || this.pins.has(id)));
+    this.invalidate();
+  }
+
+  /** Arrows from where you clicked to where the place was (result recap). */
+  setArrows(list: Arrow[]): void {
+    this.arrows = list;
+    this.invalidate();
   }
 
   destroy(): void {
@@ -1188,6 +1850,7 @@ export class MapView {
     cancelAnimationFrame(this.frame);
     for (const v of this.vis.values()) clearTimeout(v.timer);
     this.buildQ.clear();
+    this.clearLabels();
     if (this.glr) {
       for (const g of this.groups.values()) if (g.gl) this.glr.freeGroup(g.gl);
       for (const r of this.retired.values()) this.glr.freeGroup(r);

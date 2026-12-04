@@ -1,6 +1,7 @@
 // Monkeytype theme palettes (bg, main, caret, sub, subAlt, text, error, errorExtra).
 import themesJson from './data/themes.json';
 import { config, setConfig } from './config';
+import { applyCursor } from './cursor';
 
 export const THEMES = themesJson as Record<string, string[]>;
 export const THEME_NAMES = Object.keys(THEMES).sort();
@@ -17,6 +18,7 @@ function paint(name: string): void {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t[0]);
   const label = document.querySelector('#footer .theme-name');
   if (label) label.textContent = name.replace(/_/g, ' ');
+  applyCursor(); // drawn cursors use the theme's colours
 }
 
 export function luminance(hex: string): number {

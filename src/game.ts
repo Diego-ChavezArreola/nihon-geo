@@ -37,6 +37,8 @@ export interface Answer {
   ms: number;
   skipped: boolean;
   strikes: number;
+  /** wrong places clicked on the way (strikes, then the final click if it was wrong) */
+  tries: string[];
 }
 
 // Same-name municipalities inside one prefecture (北海道の泊村 ×2): extra facts to tell them apart.
@@ -126,6 +128,7 @@ export class Game {
   startedAt = 0;
   endedAt = 0;
   private qStart = 0;
+  private tries: string[] = [];
 
   readonly pool: Item[];
   readonly settings: GameSettings;
@@ -147,7 +150,8 @@ export class Game {
   get firstTry(): number { return this.answers.filter((a) => a.ok && a.strikes === 0).length; }
 
   /** A wrong try that doesn't end the question yet. Returns the strike count so far. */
-  strike(): number {
+  strike(clicked?: string | null): number {
+    if (clicked) this.tries.push(clicked);
     this.strikes++;
     this.combo = 0;
     return this.strikes;
@@ -170,7 +174,9 @@ export class Game {
     const placeOk = !skipped && clicked === item.id;
     const readingOk = this.settings.mode === 'reading' || this.settings.mode === 'yomi' ? !skipped && this.checkReading(item, typed) : null;
     const ok = placeOk && readingOk !== false;
-    const a: Answer = { item, ok, placeOk, readingOk, clicked, typed, ms: performance.now() - this.qStart, skipped, strikes: this.strikes };
+    const tries = [...new Set([...this.tries, ...(clicked && clicked !== item.id ? [clicked] : [])])];
+    const a: Answer = { item, ok, placeOk, readingOk, clicked, typed, ms: performance.now() - this.qStart, skipped, strikes: this.strikes, tries };
+    this.tries = [];
     this.answers.push(a);
     this.answered.add(item.id);
     this.combo = ok && this.strikes === 0 ? this.combo + 1 : 0;

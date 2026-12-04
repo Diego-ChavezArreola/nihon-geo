@@ -3,7 +3,7 @@
 import { db } from './data';
 import { geo, regionDef, muniDefs, type RegionDef } from './map';
 import { shuffle, prefItems, muniItems, landmarkItems, type Item } from './game';
-import { config, type Category } from './config';
+import { config, dataChanged, type Category } from './config';
 import { audioKey } from './voice';
 
 type P = [number, number];
@@ -97,6 +97,7 @@ export function setLearned(id: string, on: boolean): void {
   if (on) learned.add(key);
   else learned.delete(key);
   try { localStorage.setItem(KEY, JSON.stringify([...learned])); } catch { /* storage full */ }
+  dataChanged();
   for (const l of listeners) l(key, on);
 }
 export function onLearnedChange(l: Listener): () => void {

@@ -4,12 +4,25 @@ import { config, setConfig, resetConfig, clearBests, type Config } from '../conf
 import { THEME_NAMES, THEMES, setTheme, previewTheme, clearPreview, FONTS, applyFont } from '../theme';
 import { CLICK_SOUNDS, ERROR_SOUNDS, playClick, playWrong, playCorrect, preloadSounds } from '../sound';
 import { speak, lookupSource, clearSourceCache } from '../voice';
+import { applyCursor, cursorSvg, cursorColor, imageToCursor } from '../cursor';
+import type { CursorStyle } from '../config';
+import { backupSection, bindBackup } from '../backup';
+import { cursorTransform } from './play';
 
 type Opt = [string, string];
 
+const CURSORS: [CursorStyle, string][] = [['default', '標準'], ['crosshair', '十字'], ['dot', 'ドット'], ['ring', 'リング'], ['crossdot', '十字＋点'], ['image', '画像']];
+const CURSOR_TEST = 'ここはどこ？';
+/** Small preview of a cursor choice for the picker. */
+function curPreview(v: CursorStyle): string {
+  if (v === 'default') return icon('pointer');
+  if (v === 'image') return config.cursorImage ? `<img src="${config.cursorImage}" alt="">` : icon('image');
+  return cursorSvg(v, cursorColor(), Math.min(config.cursorSize, 30));
+}
+
 export function settingsScreen(): Screen {
   const el = h(`<section class="settings">
-    <div class="set-nav"><a data-sec="sound">音</a><a data-sec="look">見た目</a><a data-sec="game">ゲーム</a><a data-sec="data">データ</a></div>
+    <div class="set-nav"><a data-sec="sound">音</a><a data-sec="look">見た目</a><a data-sec="cursor">カーソル</a><a data-sec="game">ゲーム</a><a data-sec="map">地図</a><a data-sec="data">データ</a></div>
     <div class="set-body"></div>
   </section>`);
   const body = el.querySelector('.set-body') as HTMLElement;
@@ -20,7 +33,17 @@ export function settingsScreen(): Screen {
       <div class="set-opts">${opts.map(([v, l]) => `<button class="opt ${v === value ? 'active' : ''}" data-v="${esc(v)}">${l}</button>`).join('')}</div>
     </div>`;
 
-  function render(): void {
+  /** Redraw everything; the page stays exactly where it was (the clicked row doesn't move under the mouse). */
+  function render(anchor?: HTMLElement | null): void {
+    const top = body.scrollTop;
+    const key = (anchor?.closest('.set-row') as HTMLElement | null)?.dataset.key;
+    const before = anchor?.getBoundingClientRect().top ?? 0;
+    paint();
+    body.scrollTop = top;
+    const again = key && body.querySelector<HTMLElement>(`.set-row[data-key="${key}"]`);
+    if (again) body.scrollTop += again.getBoundingClientRect().top - before;
+  }
+  function paint(): void {
     const themeFilter = (body.querySelector('.theme-search') as HTMLInputElement | null)?.value ?? '';
     body.innerHTML = `
       <h3 id="sec-sound">${icon('volume')}音</h3>
@@ -33,7 +56,7 @@ export function settingsScreen(): Screen {
         <p class="warn">⚠ 録音のない地名を初めて再生するたびにサーバーへ 1〜2 回問い合わせる（結果はこのブラウザに保存されるので、同じ場所では二度と呼ばない）。発音の自動再生がオンだと、新しい地名に答えるたびに呼ばれる。回数制限や料金のあるサービスにつなぐ場合は使いすぎに注意。ブラウザから読めない（CORS 非対応の）サーバーは使えない。</p></div>
         <div class="set-opts col"><input class="src-url" type="text" spellcheck="false" placeholder="空欄 = 使わない" value="${esc(config.audioSource)}">
           <div class="src-btns"><button class="opt src-test">テスト（東京都）</button><button class="opt src-clear">保存した結果を消す</button><span class="src-msg dim"></span></div></div></div>
-      ${row('ttsFallback', '録音がない地名', '録音が見つからない地名は、ひらがなの読みを音声合成で読み上げる。', [['1', '読み上げる'], ['0', '鳴らさない']], config.ttsFallback ? '1' : '0')}
+      ${row('ttsFallback', '録音がない地名', '録音が見つからない地名は、高品質の合成音声で読み上げる（アクセントは NHK・大辞泉などの辞書に載っている地名だけ辞書どおり。載っていない地名は推測せず、合成音声の標準のまま）。合成音声のファイルもない地名はブラウザの音声合成で読む。', [['1', '読み上げる'], ['0', '鳴らさない']], config.ttsFallback ? '1' : '0')}
       <div class="set-row" data-key="voiceVolume"><div class="set-text"><h4>発音の音量</h4><p>地名の発音の音量（効果音とは別）。</p></div>
         <div class="set-opts"><input type="range" class="vvol" min="0" max="1" step="0.05" value="${config.voiceVolume}"><span class="vvol-val">${Math.round(config.voiceVolume * 100)}%</span></div></div>
       <div class="set-row" data-key="volume"><div class="set-text"><h4>音量</h4><p>すべての効果音の音量。</p></div>
@@ -49,6 +72,23 @@ export function settingsScreen(): Screen {
       ${row('font', 'フォント', '日本語フォント。英数字は Lexend Deca。', FONTS.map((f) => [f, `<span style="font-family:'${f}'">${f}</span>`] as Opt), config.font, 'wrap')}
       ${row('colorMode', '正誤の色', 'クラシック＝正解は緑・不正解は赤。テーマ＝テーマのメイン色とエラー色。', [['classic', 'クラシック'], ['theme', 'テーマ']], config.colorMode)}
 
+      <h3 id="sec-cursor">${icon('pointer')}カーソル</h3>
+      <div class="set-row wide" data-key="cursorStyle"><div class="set-text"><h4>カーソルの形</h4><p>地図の上のマウスポインター。十字やドットにすると、小さな市町村もねらいやすい。「画像」は自分の画像（下でアップロード）。</p></div>
+        <div class="cursor-grid">${CURSORS.map(([v, l]) => `<button class="opt cur-opt ${v === config.cursorStyle ? 'active' : ''}" data-v="${v}"><span class="cur-prev">${curPreview(v)}</span>${l}</button>`).join('')}</div></div>
+      ${row('cursorColor', 'カーソルの色', 'テーマのメイン色・文字色、または好きな色。', [['main', 'メイン色'], ['text', '文字色']], config.cursorColor.startsWith('#') ? '' : config.cursorColor)}
+      <div class="set-row"><div class="set-text"><h4>好きな色</h4><p>色を選ぶとカーソルがその色になる。</p></div><div class="set-opts"><input type="color" class="cur-color" value="${config.cursorColor.startsWith('#') ? config.cursorColor : cursorColor()}"></div></div>
+      <div class="set-row" data-key="cursorSize"><div class="set-text"><h4>カーソルの大きさ</h4><p>描いたカーソルの大きさ（px）。</p></div>
+        <div class="set-opts"><input type="range" class="cur-size" min="16" max="64" step="2" value="${config.cursorSize}"><span class="cur-size-val">${config.cursorSize}px</span></div></div>
+      <div class="set-row"><div class="set-text"><h4>自分のカーソル画像</h4><p>PNG・SVG・GIF など。64px 以内に縮小して、このブラウザに保存する。矢印の画像なら「左上」を選ぶと先端でクリックできる。</p></div>
+        <div class="set-opts col"><div class="cur-upload-row">
+          <label class="opt cur-upload">${icon('upload')}画像を選ぶ<input type="file" accept="image/*" hidden></label>
+          ${config.cursorImage ? `<img class="cur-img" src="${config.cursorImage}" alt="">` : '<span class="dim">未設定</span>'}
+          ${config.cursorImage ? '<button class="opt cur-img-clear">消す</button>' : ''}</div></div></div>
+      ${row('cursorHot', '画像のクリック位置', '自分の画像のどこでクリックするか。', [['center', '中心'], ['tip', '左上（矢印の先）']], config.cursorHot)}
+      ${row('cursorScope', 'カーソルを使う場所', '地図の上だけ、またはサイト全体。', [['map', '地図だけ'], ['all', 'サイト全体']], config.cursorScope)}
+      ${row('cursorLabel', '問題の表示位置', 'クリック・旗モードで、問題の地名がマウスについてくる位置。', [['right', '右'], ['below-right', '右下'], ['below', '下'], ['above', '上'], ['left', '左'], ['off', '表示しない']], config.cursorLabel)}
+      <div class="cursor-test"><span>ここでカーソルを試す</span><span class="cursor-test-q">${CURSOR_TEST}</span></div>
+
       <h3 id="sec-game">${icon('map')}ゲーム</h3>
       ${row('fadeDelay', 'むずかしい：色が消えるまで', '答えた場所の塗りつぶしが消えるまでの時間。', [['800', '0.8秒'], ['1600', '1.6秒'], ['3000', '3秒'], ['5000', '5秒']], String(config.fadeDelay))}
       ${row('labelTime', '名前ラベルの表示時間', 'かんたんモードで塗った場所をクリックしたときなど。', [['900', '短い'], ['1400', '普通'], ['2400', '長い']], String(config.labelTime))}
@@ -57,7 +97,16 @@ export function settingsScreen(): Screen {
       ${row('showReadingOnAnswer', '回答後に読み方を表示', 'クリックモードでも答えのあとに読み方を表示する。', [['1', 'オン'], ['0', 'オフ']], config.showReadingOnAnswer ? '1' : '0')}
       ${row('smoothZoom', 'なめらかなズーム', 'ズームや移動をアニメーションする。', [['1', 'オン'], ['0', 'オフ']], config.smoothZoom ? '1' : '0')}
 
-      <h3 id="sec-data">${icon('settings')}データ</h3>
+      <h3 id="sec-map">${icon('globe')}地図</h3>
+      ${row('answerFocus', '答えにズーム', '答えたあと、その場所が真ん中に大きく来るようにゆっくり移動して、少ししたら元の位置に戻る。自分で地図を動かすとそこで止まる。ゲーム中は右下の ◎ ボタンでも切り替えられる。', [['off', 'オフ'], ['miss', 'まちがえた時だけ'], ['all', '毎回']], config.answerFocus)}
+      ${row('quizCamera', '読みクイズの地図の動き', '「読みだけ」クイズで、出題された場所をどう見せるか。中央へ＝毎回その場所が真ん中に来るように動く（ズームは小さすぎる・大きすぎるときだけ変える）。固定＝最初の全体表示のまま動かず、小さすぎる・画面の外にある場所は右下のルーペで拡大する。', [['follow', '毎回中央へ'], ['fit', '固定＋ルーペ']], config.quizCamera)}
+      ${row('mapLock', '地図を固定', 'ドラッグやホイールで地図が動かないようにする（ズームボタン・キーは使える）。ゲーム中は 🔒 ボタンか <kbd>l</kbd> キー。', [['0', 'オフ'], ['1', '固定']], config.mapLock ? '1' : '0')}
+      ${row('okinawaInset', '沖縄を枠で表示（県クイズ）', '沖縄本島とそのまわりの島を拡大して、右下の枠に表示する（日本地図でよくある配置）。地図を大きく使えて、沖縄も押しやすい。ズームアウトすると本来の位置に戻る。', [['1', 'オン'], ['0', 'オフ']], config.okinawaInset ? '1' : '0')}
+      ${row('waterZones', '島のまわりの海もクリック（県クイズ）', '長崎・鹿児島・沖縄の島のまわりの海をクリックしても、その県として答えられる。', [['1', 'オン'], ['0', 'オフ']], config.waterZones ? '1' : '0')}
+      ${row('furigana', 'ふりがな', 'クリックモードの問題と自由探索の地名にふりがなをつける。ゲーム中は「ふ」ボタンか <kbd>f</kbd> キー。', [['1', 'オン'], ['0', 'オフ']], config.furigana ? '1' : '0')}
+
+      <h3 id="sec-data">${icon('database')}データ</h3>
+      ${backupSection()}
       <div class="set-row"><div class="set-text"><h4>自己ベストをリセット</h4><p>保存されたすべての記録を削除します。</p></div><div class="set-opts"><button class="opt danger clear-pb">リセット</button></div></div>
       <div class="set-row"><div class="set-text"><h4>設定をリセット</h4><p>すべての設定を初期値に戻します。</p></div><div class="set-opts"><button class="opt danger reset-cfg">リセット</button></div></div>
     `;
@@ -66,7 +115,7 @@ export function settingsScreen(): Screen {
   body.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     const th = t.closest('.theme-btn') as HTMLElement | null;
-    if (th) { setTheme(th.dataset.theme!); playClick(); render(); return; }
+    if (th) { setTheme(th.dataset.theme!); playClick(); render(th.closest('.set-row') as HTMLElement); return; }
     if (t.closest('.src-test')) {
       const url = (body.querySelector('.src-url') as HTMLInputElement).value.trim();
       const msg = body.querySelector('.src-msg') as HTMLElement;
@@ -78,6 +127,7 @@ export function settingsScreen(): Screen {
       return;
     }
     if (t.closest('.src-clear')) { clearSourceCache(); toast('保存した結果を消しました'); return; }
+    if (t.closest('.cur-img-clear')) { setConfig('cursorImage', ''); if (config.cursorStyle === 'image') setConfig('cursorStyle', 'default'); applyCursor(); render(); return; }
     if (t.closest('.clear-pb')) { if (confirm('自己ベストをすべて削除しますか？')) { clearBests(); toast('自己ベストを削除しました'); } return; }
     if (t.closest('.reset-cfg')) { if (confirm('設定をすべて初期値に戻しますか？')) resetConfig(); return; }
     const opt = t.closest('.opt') as HTMLElement | null;
@@ -99,9 +149,22 @@ export function settingsScreen(): Screen {
       case 'smoothZoom': setConfig('smoothZoom', v === '1'); break;
       case 'autoSpeak': setConfig('autoSpeak', v === '1'); break;
       case 'ttsFallback': setConfig('ttsFallback', v === '1'); break;
+      case 'cursorStyle':
+        if (v === 'image' && !config.cursorImage) { toast('先に下の「画像を選ぶ」で画像をアップロードしてください'); return; }
+        setConfig('cursorStyle', v as CursorStyle); applyCursor(); break;
+      case 'cursorColor': setConfig('cursorColor', v); applyCursor(); break;
+      case 'cursorHot': setConfig('cursorHot', v as Config['cursorHot']); applyCursor(); break;
+      case 'cursorScope': setConfig('cursorScope', v as Config['cursorScope']); applyCursor(); break;
+      case 'cursorLabel': setConfig('cursorLabel', v as Config['cursorLabel']); break;
+      case 'answerFocus': setConfig('answerFocus', v as Config['answerFocus']); break;
+      case 'mapLock': setConfig('mapLock', v === '1'); break;
+      case 'quizCamera': setConfig('quizCamera', v as Config['quizCamera']); break;
+      case 'okinawaInset': setConfig('okinawaInset', v === '1'); break;
+      case 'waterZones': setConfig('waterZones', v === '1'); break;
+      case 'furigana': setConfig('furigana', v === '1'); break;
     }
     playClick();
-    render();
+    render(rowEl);
   });
   body.addEventListener('mouseover', (e) => {
     const t = e.target as HTMLElement;
@@ -121,6 +184,16 @@ export function settingsScreen(): Screen {
   body.addEventListener('mouseout', (e) => {
     if ((e.target as HTMLElement).closest('.theme-grid') && !(e.relatedTarget as HTMLElement | null)?.closest?.('.theme-grid')) clearPreview();
   });
+  // try the cursor here, with the question name placed where the quiz puts it
+  body.addEventListener('pointermove', (e) => {
+    const q = body.querySelector('.cursor-test-q') as HTMLElement | null;
+    if (!q) return;
+    const box = (e.target as HTMLElement).closest('.cursor-test') as HTMLElement | null;
+    if (!box || config.cursorLabel === 'off') { q.classList.remove('show'); return; }
+    const r = box.getBoundingClientRect();
+    q.style.transform = cursorTransform(e.clientX - r.left, e.clientY - r.top);
+    q.classList.add('show');
+  });
   body.addEventListener('input', (e) => {
     const t = e.target as HTMLInputElement;
     if (t.classList.contains('vol')) {
@@ -130,6 +203,18 @@ export function settingsScreen(): Screen {
     if (t.classList.contains('vvol')) {
       setConfig('voiceVolume', Number(t.value));
       body.querySelector('.vvol-val')!.textContent = `${Math.round(config.voiceVolume * 100)}%`;
+    }
+    if (t.classList.contains('cur-size')) {
+      setConfig('cursorSize', Number(t.value));
+      body.querySelector('.cur-size-val')!.textContent = `${config.cursorSize}px`;
+      applyCursor();
+      body.querySelectorAll<HTMLElement>('.cur-opt').forEach((b) => (b.querySelector('.cur-prev')!.innerHTML = curPreview(b.dataset.v as CursorStyle)));
+    }
+    if (t.classList.contains('cur-color')) {
+      setConfig('cursorColor', t.value);
+      applyCursor();
+      body.querySelectorAll<HTMLElement>('.cur-opt').forEach((b) => (b.querySelector('.cur-prev')!.innerHTML = curPreview(b.dataset.v as CursorStyle)));
+      body.querySelectorAll('.set-row[data-key="cursorColor"] .opt').forEach((b) => b.classList.remove('active'));
     }
     if (t.classList.contains('theme-search')) {
       const pos = t.selectionStart;
@@ -144,7 +229,14 @@ export function settingsScreen(): Screen {
     if (t.classList.contains('src-url')) { setConfig('audioSource', (t as HTMLInputElement).value.trim()); clearSourceCache(); }
     if (t.classList.contains('vol')) playClick();
     if (t.classList.contains('vvol')) speak('13', 'とうきょうと');
+    const file = (t as HTMLInputElement).files?.[0];
+    if (t.closest('.cur-upload') && file) {
+      imageToCursor(file)
+        .then((data) => { setConfig('cursorImage', data); setConfig('cursorStyle', 'image'); applyCursor(); render(); toast('カーソル画像を設定しました'); })
+        .catch((err) => toast(String(err.message ?? err)));
+    }
   });
+  bindBackup(body);
   el.querySelector('.set-nav')!.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest('[data-sec]') as HTMLElement | null;
     if (a) body.querySelector(`#sec-${a.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });

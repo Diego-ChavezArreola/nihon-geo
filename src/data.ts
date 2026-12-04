@@ -32,7 +32,14 @@ export const db = {
   wiki: {} as Record<string, { t: string; s: string }>,
   media: {} as Record<string, WikiImg[]>,
   flags: {} as Record<string, string>,
+  /** native recordings (local only: copyrighted, not in the repository) */
   audio: {} as Record<string, string>,
+  /** text-to-speech clips for every place (public), accent from a dictionary where one lists the place */
+  tts: {} as Record<string, string>,
+  /** official websites (Wikidata P856) */
+  sites: {} as Record<string, string>,
+  /** スーツ旅行 videos per prefecture */
+  videos: {} as Record<string, { id: string; title: string; length: string }[]>,
   mediaReady: null as Promise<void> | null,
 };
 
@@ -94,6 +101,9 @@ export async function loadCore(progress: (f: number) => void): Promise<void> {
   db.flags = await flagsP;
   progress(1);
   fetchJson<Record<string, string>>('data/audio.json').then((a) => { db.audio = a; }).catch(() => {});
+  fetchJson<Record<string, string>>('data/tts.json').then((a) => { db.tts = a; }).catch(() => {});
+  fetchJson<Record<string, string>>('data/sites.json').then((a) => { db.sites = a; }).catch(() => {});
+  fetchJson<typeof db.videos>('data/videos.json').then((a) => { db.videos = a; }).catch(() => {});
   db.mediaReady = fetchJson<Record<string, WikiImg[]>>('data/media.json').then((m) => { db.media = m; }).catch(() => {});
   // wiki summaries are only needed for 自由探索 – load in the background
   fetchJson<Record<string, { t: string; s: string }>>('data/wiki.json').then((w) => (db.wiki = w)).catch(() => {});

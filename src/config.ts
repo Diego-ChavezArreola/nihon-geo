@@ -5,6 +5,9 @@ export type Mode = 'click' | 'reading' | 'flag' | 'yomi';
 /** learn = 学習: no test – スタート opens the map with the study list (自由探索 with 学習 on) */
 export type Difficulty = 'easy' | 'hard' | 'hardcore' | 'learn';
 export type LearnOrder = 'geo' | 'random';
+export type CursorLabel = 'right' | 'below-right' | 'below' | 'above' | 'left' | 'off';
+export type CursorStyle = 'default' | 'crosshair' | 'dot' | 'ring' | 'crossdot' | 'image';
+export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint';
 
 export interface Config {
   theme: string;
@@ -26,6 +29,31 @@ export interface Config {
   /** your own pronunciation server (Yomitan audio-source format: {term} / {reading}); '' = off */
   audioSource: string;
   smoothZoom: boolean;
+  /** where the question follows the mouse (click / flag modes) */
+  cursorLabel: CursorLabel;
+  /** map cursor: the OS pointer, a drawn shape, or your own image */
+  cursorStyle: CursorStyle;
+  cursorColor: string; // 'main' | 'text' | '#rrggbb'
+  cursorSize: number; // px
+  cursorImage: string; // data: URL of your own cursor ('' = none)
+  cursorHot: 'center' | 'tip'; // where your own image clicks: its centre or its top-left corner (an arrow's tip)
+  cursorScope: 'map' | 'all';
+  /** furigana over the question / map names */
+  furigana: boolean;
+  /** after an answer, glide the map so the place is centred and bigger */
+  answerFocus: 'off' | 'miss' | 'all';
+  /** 読みだけ quiz: centre each place ('follow') or keep the whole map still with a lens for tiny places ('fit') */
+  quizCamera: 'follow' | 'fit';
+  /** map can't be dragged or zoomed by the mouse (buttons and keys still work) */
+  mapLock: boolean;
+  /** 県 quiz: 沖縄 moved up next to the mainland like an inset (back in place when you zoom out) */
+  okinawaInset: boolean;
+  /** 県 quiz: the sea around 長崎・鹿児島・沖縄's islands counts as part of the prefecture */
+  waterZones: boolean;
+  /** 自由探索: colouring of the map ('none' | 'suffix' | 'type' | 'region' | 'paint') */
+  colorView: ColorView;
+  /** 自由探索 search: only inside the 範囲 (the prefectures picked for 市区町村) */
+  searchScoped: boolean;
   // last used game settings
   category: Category;
   mode: Mode;
@@ -57,6 +85,21 @@ export const DEFAULT_CONFIG: Config = {
   voiceVolume: 0.9,
   audioSource: '',
   smoothZoom: true,
+  cursorLabel: 'right',
+  cursorStyle: 'default',
+  cursorColor: 'main',
+  cursorSize: 28,
+  cursorImage: '',
+  cursorHot: 'center',
+  cursorScope: 'map',
+  furigana: false,
+  answerFocus: 'off',
+  mapLock: false,
+  quizCamera: 'follow',
+  okinawaInset: true,
+  waterZones: true,
+  colorView: 'none',
+  searchScoped: false,
   category: 'pref',
   mode: 'click',
   difficulty: 'easy',
@@ -98,6 +141,11 @@ export function resetConfig(): void {
   location.reload();
 }
 
+/** Records / ticks / colours changed (the backup autosave listens). */
+export function dataChanged(): void {
+  window.dispatchEvent(new Event('nihongeo-data'));
+}
+
 // ---------- personal bests ----------
 export interface Best { acc: number; time: number; date: number }
 const PB_KEY = 'nihongeo-pb';
@@ -108,7 +156,7 @@ export function saveBest(key: string, b: Best): boolean {
   const all = getBests();
   const old = all[key];
   const better = !old || b.acc > old.acc || (b.acc === old.acc && b.time < old.time);
-  if (better) { all[key] = b; localStorage.setItem(PB_KEY, JSON.stringify(all)); }
+  if (better) { all[key] = b; localStorage.setItem(PB_KEY, JSON.stringify(all)); dataChanged(); }
   return better;
 }
-export function clearBests(): void { localStorage.removeItem(PB_KEY); }
+export function clearBests(): void { localStorage.removeItem(PB_KEY); dataChanged(); }

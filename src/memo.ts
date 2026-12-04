@@ -1,5 +1,6 @@
-// 記憶メモ: a small drawing pad + notes for each place (mnemonics, memory palace), saved in IndexedDB.
-// Drawings are stored as vectors (strokes and stamps), so they stay sharp at any size and undo is free.
+// 記憶メモ: drawing pads + notes for each place (mnemonics, memory palace), saved in IndexedDB.
+// A place can have several memos (one for the name, one for the flag …), shown as tabs; any of them can be
+// opened big. Drawings are stored as vectors (strokes and stamps), so they stay sharp at any size and undo is free.
 import { h } from './ui';
 import { icon } from './icons';
 import { geo, regionDef } from './map';
@@ -9,7 +10,22 @@ export type PadItem =
   | { t: 'shape'; id: string; c: string; x: number; y: number; s: number } // place outline, centre + size / pad height
   | { t: 'img'; src: string; x: number; y: number; s: number } // flag / photo, centre + longer side / pad height
   | { t: 'text'; v: string; c: string; x: number; y: number; s: number }; // the place's characters, centre + glyph height / pad height
-export interface Memo { text: string; items: PadItem[]; at: number }
+export interface MemoPage { title: string; text: string; items: PadItem[] }
+export interface Memo { pages: MemoPage[]; at: number }
+/** memos saved before there were several per place */
+type OldMemo = { text?: string; items?: PadItem[]; at?: number };
+
+/** Any stored shape → the current one. */
+export function normMemo(m: unknown): Memo | null {
+  if (!m || typeof m !== 'object') return null;
+  const x = m as Partial<Memo> & OldMemo;
+  if (Array.isArray(x.pages)) {
+    const pages = x.pages.filter((p) => p && typeof p === 'object').map((p) => ({ title: String(p.title ?? ''), text: String(p.text ?? ''), items: Array.isArray(p.items) ? p.items : [] }));
+    return pages.length ? { pages, at: Number(x.at) || Date.now() } : null;
+  }
+  return { pages: [{ title: '', text: String(x.text ?? ''), items: Array.isArray(x.items) ? x.items : [] }], at: Number(x.at) || Date.now() };
+}
+const pageEmpty = (p: MemoPage) => !p.text.trim() && !p.items.length;
 
 // ---------------------------------------------------------------- storage
 const STORE = 'memos';
@@ -53,12 +69,12 @@ export async function initMemos(): Promise<void> {
 export async function loadMemo(key: string): Promise<Memo | null> {
   const c = cache.get(key);
   if (c) return c;
-  const m = await req<Memo>('readonly', (s) => s.get(key));
+  const m = normMemo(await req<unknown>('readonly', (s) => s.get(key)));
   if (m) cache.set(key, m);
-  return m ?? null;
+  return m;
 }
 export function saveMemo(key: string, m: Memo): void {
-  if (!m.text.trim() && !m.items.length) {
+  if (m.pages.every(pageEmpty) && m.pages.every((p) => !p.title)) {
     cache.delete(key);
     memoKeys.delete(key);
     void req('readwrite', (s) => s.delete(key));
@@ -68,6 +84,42 @@ export function saveMemo(key: string, m: Memo): void {
     void req('readwrite', (s) => s.put(m, key));
   }
   for (const l of listeners) l(key);
+}
+/** Every memo in this browser (for backups). */
+export async function allMemos(): Promise<Record<string, Memo>> {
+  const d = await openDb();
+  const out: Record<string, Memo> = {};
+  if (!d) return out;
+  return new Promise((res) => {
+    try {
+      const c = d.transaction(STORE, 'readonly').objectStore(STORE).openCursor();
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (!cur) { res(out); return; }
+        const m = normMemo(cur.value);
+        if (m) out[String(cur.key)] = m;
+        cur.continue();
+      };
+      c.onerror = () => res(out);
+    } catch {
+      res(out);
+    }
+  });
+}
+/** Restore memos from a backup (newer ones win unless `overwrite`). Returns how many were written. */
+export async function importMemos(all: Record<string, unknown>, overwrite = false): Promise<number> {
+  let n = 0;
+  for (const [k, raw] of Object.entries(all)) {
+    const m = normMemo(raw);
+    if (!m) continue;
+    if (!overwrite) {
+      const have = await loadMemo(k);
+      if (have && have.at >= m.at) continue;
+    }
+    saveMemo(k, m);
+    n++;
+  }
+  return n;
 }
 export function onMemoChange(l: (key: string) => void): () => void {
   listeners.add(l);
@@ -121,7 +173,9 @@ export function memoPad(o: PadOpts): HTMLElement {
   const el = h(`<div class="memo ${o.collapsed ? 'collapsed' : ''}">
     <button class="memo-open">${icon('pencil')}記憶メモを書く</button>
     <div class="memo-main">
-      <div class="memo-head"><span>${icon('note')}記憶メモ</span><span class="memo-state"></span></div>
+      <div class="memo-head"><span>${icon('note')}記憶メモ</span><span class="memo-state"></span>
+        <button class="mt memo-expand" title="大きくする（esc で戻る）">${icon('maximize')}</button></div>
+      <div class="memo-tabs"></div>
       <div class="memo-tools">
         <div class="mt-group">
           <button class="mt tool on" data-tool="pen" title="ペン">${icon('pencil')}</button>
@@ -150,9 +204,12 @@ export function memoPad(o: PadOpts): HTMLElement {
   const ctx = cv.getContext('2d')!;
   const ta = $<HTMLTextAreaElement>('.memo-text');
   const state = $('.memo-state');
+  const main = $('.memo-main');
 
+  let pages: MemoPage[] = [{ title: '', text: '', items: [] }];
+  let cur = 0;
   let items: PadItem[] = [];
-  const history: PadItem[][] = [];
+  let history: PadItem[][] = [];
   let live: Extract<PadItem, { t: 'line' }> | null = null;
   let tool: 'pen' | 'eraser' = 'pen';
   let color = lightTheme() ? COLORS[7] : COLORS[0];
@@ -237,14 +294,18 @@ export function memoPad(o: PadOpts): HTMLElement {
       ctx.globalAlpha = 1;
     }
   }
+  let big = false;
   const resize = () => {
     const w = cv.parentElement!.clientWidth;
     if (!w) return;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = w;
-    H = Math.round(w / ASPECT);
+    // same shape at any size (drawings are stored relative to the pad), just bigger when expanded
+    const maxH = big ? Math.max(220, window.innerHeight - 230) : Infinity;
+    W = Math.min(w, Math.floor(maxH * ASPECT));
+    H = Math.round(W / ASPECT);
     cv.width = Math.round(W * dpr);
     cv.height = Math.round(H * dpr);
+    cv.style.width = W + 'px';
     cv.style.height = H + 'px';
     render();
   };
@@ -252,12 +313,14 @@ export function memoPad(o: PadOpts): HTMLElement {
   ro.observe(cv.parentElement!);
 
   // ---------- persistence
+  const sync = () => { pages[cur] = { title: pages[cur].title, text: ta.value, items: [...items] }; };
   const save = () => {
     clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       if (!loaded) return;
-      saveMemo(o.key, { text: ta.value, items: [...items], at: Date.now() });
-      state.textContent = items.length || ta.value.trim() ? '保存しました' : '';
+      sync();
+      saveMemo(o.key, { pages: pages.map((p) => ({ ...p, items: [...p.items] })), at: Date.now() });
+      state.textContent = pages.some((p) => !pageEmpty(p)) ? '保存しました' : '';
       state.classList.remove('flash');
       void state.offsetWidth;
       state.classList.add('flash');
@@ -278,11 +341,112 @@ export function memoPad(o: PadOpts): HTMLElement {
     render();
     save();
   };
+  // ---------- pages (tabs)
+  const PRESETS = ['名前', '旗', '形', '読み'];
+  const tabs = $('.memo-tabs');
+  const renderTabs = () => {
+    tabs.innerHTML = pages.map((p, i) => `<button class="mtab ${i === cur ? 'on' : ''}" data-page="${i}" title="ダブルクリックで名前を変える"><span>${p.title ? p.title.replace(/[<&>"]/g, '') : `メモ${i + 1}`}</span>${pages.length > 1 ? `<i class="mtab-x" data-del="${i}" title="このメモを消す">×</i>` : ''}</button>`).join('')
+      + `<button class="mtab-add" title="メモを追加（名前用・旗用など）">${icon('plus')}</button>`;
+  };
+  const show = (i: number) => {
+    sync();
+    cur = Math.max(0, Math.min(pages.length - 1, i));
+    items = [...pages[cur].items];
+    ta.value = pages[cur].text;
+    history = [];
+    live = null;
+    ghost = null;
+    renderTabs();
+    render();
+  };
+  const addPage = () => {
+    sync();
+    if (pages.length === 1 && !pages[0].title) pages[0].title = PRESETS[0]; // the first memo becomes "名前"
+    const used = new Set(pages.map((p) => p.title));
+    pages.push({ title: PRESETS.find((t) => !used.has(t)) ?? `メモ${pages.length + 1}`, text: '', items: [] });
+    show(pages.length - 1);
+    save();
+  };
+  const delPage = (i: number) => {
+    if (pages.length < 2) return;
+    sync();
+    if (!pageEmpty(pages[i]) && !confirm(`「${pages[i].title || `メモ${i + 1}`}」を消しますか？`)) return;
+    pages.splice(i, 1);
+    if (i < cur || cur >= pages.length) cur--;
+    items = [...pages[cur].items];
+    ta.value = pages[cur].text;
+    history = [];
+    renderTabs();
+    render();
+    save();
+  };
+  const rename = (i: number) => {
+    const tab = tabs.querySelector(`[data-page="${i}"] span`) as HTMLElement | null;
+    if (!tab) return;
+    const inp = document.createElement('input');
+    inp.className = 'mtab-input';
+    inp.value = pages[i].title;
+    inp.placeholder = `メモ${i + 1}`;
+    inp.maxLength = 16;
+    tab.replaceWith(inp);
+    inp.focus();
+    inp.select();
+    const done = () => { pages[i].title = inp.value.trim(); renderTabs(); save(); };
+    inp.addEventListener('blur', done, { once: true });
+    inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') inp.blur(); });
+  };
+  tabs.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement;
+    e.stopPropagation();
+    const del = t.closest('[data-del]') as HTMLElement | null;
+    if (del) { delPage(Number(del.dataset.del)); return; }
+    if (t.closest('.mtab-add')) { addPage(); return; }
+    const tab = t.closest('[data-page]') as HTMLElement | null;
+    if (tab && Number(tab.dataset.page) !== cur) show(Number(tab.dataset.page));
+  });
+  tabs.addEventListener('dblclick', (e) => {
+    const tab = (e.target as HTMLElement).closest('[data-page]') as HTMLElement | null;
+    if (tab) rename(Number(tab.dataset.page));
+  });
+  renderTabs();
+
+  // ---------- big canvas: the pad moves into an overlay on top of everything
+  let portal: HTMLElement | null = null;
+  let spot: Comment | null = null;
+  const setBig = (on: boolean) => {
+    if (on === big) return;
+    big = on;
+    if (on) {
+      spot = document.createComment('memo');
+      main.replaceWith(spot);
+      portal = h(`<div class="memo-portal"><div class="memo-big-box"></div></div>`);
+      portal.firstElementChild!.append(main);
+      portal.addEventListener('pointerdown', (e) => { if (e.target === portal) setBig(false); });
+      document.body.append(portal);
+      main.classList.add('big');
+    } else {
+      main.classList.remove('big');
+      if (spot?.isConnected) spot.replaceWith(main);
+      else el.append(main); // the card went away meanwhile
+      portal?.remove();
+      portal = null;
+      spot = null;
+    }
+    $('.memo-expand').innerHTML = icon(on ? 'minimize' : 'maximize');
+    $('.memo-expand').title = on ? '元の大きさに戻す（esc）' : '大きくする（esc で戻る）';
+    requestAnimationFrame(resize);
+  };
+  main.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('.memo-expand')) { e.stopPropagation(); setBig(!big); } });
+  window.addEventListener('resize', () => { if (big) resize(); });
+
   void loadMemo(o.key).then((m) => {
     if (m) {
-      items = [...m.items];
-      ta.value = m.text;
+      pages = m.pages.map((p) => ({ ...p, items: [...p.items] }));
+      cur = 0;
+      items = [...pages[0].items];
+      ta.value = pages[0].text;
       el.classList.remove('collapsed');
+      renderTabs();
     }
     loaded = true;
     render();
@@ -299,11 +463,11 @@ export function memoPad(o: PadOpts): HTMLElement {
     cv.style.cursor = stamp ? 'copy' : tool === 'eraser' ? 'cell' : 'crosshair';
   };
   syncTools();
-  el.addEventListener('click', (e) => {
+  const onTool = (e: MouseEvent) => {
     const t = e.target as HTMLElement;
     if (t.closest('.memo-open')) { el.classList.remove('collapsed'); requestAnimationFrame(resize); return; }
     const b = t.closest('button') as HTMLElement | null;
-    if (!b) return;
+    if (!b || b.closest('.memo-tabs') || b.classList.contains('memo-expand')) return;
     if (b.dataset.tool) { tool = b.dataset.tool as 'pen' | 'eraser'; stamp = null; }
     else if (b.dataset.c) { color = b.dataset.c; if (tool === 'eraser') tool = 'pen'; }
     else if (b.dataset.s) size = Number(b.dataset.s);
@@ -314,7 +478,10 @@ export function memoPad(o: PadOpts): HTMLElement {
     ghost = null;
     syncTools();
     render();
-  });
+  };
+  // the tools live in .memo-main, which can move to the big overlay: listen there (and on the fold button)
+  main.addEventListener('click', onTool);
+  $('.memo-open').addEventListener('click', onTool);
 
   // ---------- pointer
   const at = (e: PointerEvent | WheelEvent): [number, number] => {
@@ -381,8 +548,9 @@ export function memoPad(o: PadOpts): HTMLElement {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ta.blur(); o.onSubmit?.(); }
   });
   const onKey = (e: KeyboardEvent) => {
-    if (!el.isConnected) { document.removeEventListener('keydown', onKey, true); ro.disconnect(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && (e.target as HTMLElement).tagName !== 'TEXTAREA' && !el.classList.contains('collapsed')) {
+    if (big && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setBig(false); return; }
+    if (!el.isConnected && !big) { document.removeEventListener('keydown', onKey, true); ro.disconnect(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && (e.target as HTMLElement).tagName !== 'TEXTAREA' && (big || (el.isConnected && !el.classList.contains('collapsed')))) {
       e.preventDefault();
       e.stopPropagation();
       undo();

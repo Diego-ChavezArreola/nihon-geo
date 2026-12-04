@@ -5,12 +5,16 @@ import { db, nameOf, readingOf } from '../data';
 import { landmarkCard, placeCard, type CardOpts } from '../card';
 import { stepCarousel } from '../carousel';
 import { speak, stopVoice, audioKey } from '../voice';
-import { config, setConfig } from '../config';
+import { config, setConfig, type ColorView } from '../config';
 import { playClick, playOpen } from '../sound';
 import { toHiragana } from 'wanakana';
 import { learned, isLearned, setLearned, onLearnedChange, kindOf, categoryOf, type ListKind } from '../learn';
 import { studyList, type StudyList } from '../studylist';
 import type { GameSettings } from '../game';
+import { COLOR_VIEWS, PAINT, colorsFor, getPaint, setPaint, clearPaint, allPlaces, sameName, sameReading, type LegendEntry, type Place } from '../colorviews';
+import { ruby } from './play';
+import { prefSummary } from './home';
+import { openPrefPicker } from '../prefpicker';
 
 /** 'lm' (landmarks) is a 学習 list only: the prefecture map with pins. */
 type Layer = ListKind;
@@ -44,6 +48,11 @@ export function exploreScreen(arg?: unknown): Screen {
       <div class="cb-group">
         <button class="cb-btn toggle" data-t="pins">${icon('pin')}ランドマーク</button>
         <button class="cb-btn toggle" data-t="names">${icon('type')}名前を表示</button>
+        <button class="cb-btn toggle furi-toggle" data-t="furi" title="ふりがな（f）"><span class="furi-ico">ふ</span></button>
+      </div>
+      <div class="cb-group colors-group">
+        <button class="cb-btn toggle" data-t="colors" title="色分け（c）">${icon('palette')}<span class="cv-label">色分け</span>${icon('chevron', 'cv-chev')}</button>
+        <div class="ex-colors hidden">${COLOR_VIEWS.map(([v, l]) => `<button class="ex-cv" data-cv="${v}">${l}</button>`).join('')}</div>
       </div>
       <div class="ex-search">
         ${icon('search')}<input placeholder="地名・読み・ローマ字で検索" spellcheck="false" autocomplete="off">
@@ -55,6 +64,7 @@ export function exploreScreen(arg?: unknown): Screen {
       <button class="icon-btn zout" title="ズームアウト">${icon('minus')}</button>
       <button class="icon-btn zfit" title="全体表示">${icon('scan')}</button>
     </div>
+    <div class="ex-legend hidden"></div>
     <div class="play-hints"></div>
     <div class="card-slot"></div>
   </section>`);
@@ -71,6 +81,13 @@ export function exploreScreen(arg?: unknown): Screen {
     return lm ? `${lm.name}　${lm.kana}` : `${nameOf(id)}　${readingOf(id)}`;
   };
   map.nameFor = (id) => lmById.get(id)?.name ?? (layer === 'muni' ? db.muniByCode.get(id)?.name ?? nameOf(id) : nameOf(id));
+  map.nameHtml = (id) => {
+    if (!config.furigana) return undefined;
+    const lm = lmById.get(id);
+    if (lm) return ruby(lm.name, lm.kana);
+    const m = layer === 'muni' ? db.muniByCode.get(id) : undefined;
+    return m ? ruby(m.name, m.kana) : ruby(nameOf(id), readingOf(id));
+  };
 
   // ---------------------------------------------------------- 学習 list
   let list: StudyList | null = null;
@@ -124,7 +141,7 @@ export function exploreScreen(arg?: unknown): Screen {
   function renderHints(): void {
     $('.play-hints').innerHTML = learn
       ? `<span><kbd>↑</kbd><kbd>↓</kbd> 前／次</span><span><kbd>enter</kbd> 覚えた→次</span><span><kbd>space</kbd> 覚えた</span><span><kbd>m</kbd> メモを書く</span><span><kbd>l</kbd> 学習をとじる</span>`
-      : `<span>${icon('mouse')}クリックで詳細</span><span>ホイールでズーム・ドラッグで移動</span><span><kbd>/</kbd> 検索</span><span><kbd>l</kbd> 学習</span><span><kbd>esc</kbd> コマンド</span>`;
+      : `<span>${icon('mouse')}クリックで詳細</span><span>ホイールでズーム・ドラッグで移動</span><span><kbd>/</kbd> 検索</span><span><kbd>c</kbd> 色分け</span><span><kbd>f</kbd> ふりがな</span><span><kbd>l</kbd> 学習</span><span><kbd>esc</kbd> コマンド</span>`;
   }
 
   function build(): void {
@@ -152,6 +169,9 @@ export function exploreScreen(arg?: unknown): Screen {
     el.querySelector('[data-t="learn"]')!.classList.toggle('active', learn);
     el.querySelector('[data-t="pins"]')!.classList.toggle('active', pins || layer === 'lm');
     el.querySelector('[data-t="names"]')!.classList.toggle('active', names);
+    el.querySelector('[data-t="furi"]')!.classList.toggle('active', config.furigana);
+    applyColors();
+    if (hlIds.length) map.setHighlights(hlIds.flatMap(mapIds));
     renderHints();
   }
 
@@ -167,6 +187,7 @@ export function exploreScreen(arg?: unknown): Screen {
     if (old?.classList.contains('show')) card.classList.add('show', 'instant'); // stepping through: no slide-in
     else requestAnimationFrame(() => card.classList.add('show'));
     card.querySelectorAll('[data-lm]').forEach((b) => b.addEventListener('click', () => openLandmark((b as HTMLElement).dataset.lm!, true)));
+    card.querySelectorAll('[data-place]').forEach((b) => b.addEventListener('click', () => { playClick(); goPlace((b as HTMLElement).dataset.place!); }));
     cardOpen = true;
     setInsets();
   }
@@ -200,8 +221,8 @@ export function exploreScreen(arg?: unknown): Screen {
     return b;
   }
   const cardOpts = (id: string): CardOpts => learn
-    ? { memo: 'open', head: learnBar(id), onSubmit: doneNext, submitLabel: '覚えた→次へ' }
-    : { memo: 'auto' };
+    ? { memo: 'open', head: learnBar(id), onSubmit: doneNext, submitLabel: '覚えた→次へ', related: true }
+    : { memo: 'auto', related: true };
 
   /** Bring a place into view without jumping around when it is already well visible. */
   function focus(id: string): void {
@@ -253,6 +274,8 @@ export function exploreScreen(arg?: unknown): Screen {
 
   function setLearn(on: boolean): void {
     learn = on;
+    scoped = on && config.searchScoped;
+    if (results.classList.contains('open')) search(input.value);
     if (!on && layer === 'lm') layer = 'pref';
     if (on) {
       const l = ensureList();
@@ -276,67 +299,259 @@ export function exploreScreen(arg?: unknown): Screen {
     if (learn) { list!.setKind(layer, wards); fitList(650); }
   }
 
-  map.onRegionClick = (id) => { playClick(); openPlace(id); };
+  map.onRegionClick = (id) => {
+    playClick();
+    if (view === 'paint') { paintAt(id); return; }
+    openPlace(id);
+  };
   map.onPinClick = (id) => { playClick(); openLandmark(id); };
 
+  // ---------------------------------------------------------- colour views (色分け)
+  let view: ColorView = config.colorView;
+  let brush = PAINT[0];
+  let erasing = false;
+  let legend: LegendEntry[] = [];
+  let pickedLegend: string | null = null;
+  const legendEl = $('.ex-legend');
+  function applyColors(): void {
+    const r = colorsFor(view, layer === 'muni' ? 'muni' : 'pref', map.regionIds());
+    map.setTints(view === 'none' ? null : r.tints);
+    legend = r.legend;
+    if (pickedLegend && !legend.some((e) => e.key === pickedLegend)) pickedLegend = null;
+    renderLegend();
+    const cvName = COLOR_VIEWS.find(([v]) => v === view)![1].replace(/（.*$/, '');
+    el.querySelector('.cv-label')!.textContent = view === 'none' ? '色分け' : `色分け：${cvName}`;
+    el.querySelector('[data-t="colors"]')!.classList.toggle('active', view !== 'none');
+    el.querySelectorAll<HTMLElement>('.ex-cv').forEach((b) => b.classList.toggle('on', b.dataset.cv === view));
+  }
+  function renderLegend(): void {
+    legendEl.classList.toggle('hidden', view === 'none');
+    if (view === 'none') return;
+    if (view === 'paint') {
+      const n = Object.keys(getPaint()).filter((id) => map.hasRegion(id)).length;
+      legendEl.innerHTML = `<div class="lg-title">${icon('brush')}自分で塗る <span class="dim">${n} か所</span></div>
+        <div class="lg-paint">${PAINT.map((c) => `<button class="lg-sw ${!erasing && c === brush ? 'on' : ''}" data-brush="${c}" style="--c:${c}" title="この色で塗る"></button>`).join('')}
+          <button class="lg-erase ${erasing ? 'on' : ''}" title="消しゴム">${icon('eraser')}</button></div>
+        <div class="lg-hint">クリックで塗る・同じ色をもう一度で消す</div>
+        <div class="lg-row-btns">${legend.filter((e) => e.ids.length).map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${e.key}"><i style="--c:${e.color}"></i>${e.ids.length}</button>`).join('')}
+          ${n ? '<button class="lg-clear">全部消す</button>' : ''}</div>`;
+      return;
+    }
+    legendEl.innerHTML = `<div class="lg-title">${icon('palette')}${esc(COLOR_VIEWS.find(([v]) => v === view)![1])}</div>`
+      + legend.map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${esc(e.key)}" title="クリックでこの色の場所だけ強調"><i style="--c:${e.color}"></i><span>${esc(e.label)}</span><b>${e.ids.length}</b></button>`).join('')
+      + `<div class="lg-hint">項目をクリックでその場所だけ強調</div>`;
+  }
+  function setView(v: ColorView): void {
+    view = v;
+    setConfig('colorView', v);
+    pickedLegend = null;
+    if (!hlIds.length) map.setHighlights([]);
+    if (v === 'suffix' && layer === 'pref') { setLayer('muni'); return; } // 市・町・村 readings live on the municipality layer
+    applyColors();
+  }
+  function paintAt(id: string): void {
+    const cur = getPaint()[id];
+    setPaint(id, erasing || cur === brush ? null : brush);
+    applyColors();
+  }
+  legendEl.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement;
+    const sw = t.closest('[data-brush]') as HTMLElement | null;
+    if (sw) { brush = sw.dataset.brush!; erasing = false; renderLegend(); return; }
+    if (t.closest('.lg-erase')) { erasing = !erasing; renderLegend(); return; }
+    if (t.closest('.lg-clear')) {
+      const ids = map.regionIds().filter((id) => getPaint()[id]);
+      if (confirm(`この地図で塗った ${ids.length} か所を消しますか？`)) { clearPaint(ids); applyColors(); }
+      return;
+    }
+    const item = t.closest('[data-lg]') as HTMLElement | null;
+    if (!item) return;
+    playClick();
+    pickedLegend = pickedLegend === item.dataset.lg ? null : item.dataset.lg!;
+    const e2 = legend.find((x) => x.key === pickedLegend);
+    map.setHighlights(e2 ? e2.ids : hlIds.flatMap(mapIds));
+    if (e2?.ids.length) map.fitRegions(e2.ids, 650, 40);
+    renderLegend();
+  });
+
   // ---------------------------------------------------------- search
-  type Hit = { kind: 'pref' | 'muni' | 'lm'; id: string; name: string; sub: string };
-  let hits: Hit[] = [];
+  // すべて = name / reading / rōmaji match; 同じ読み = places read the same (written differently);
+  // 同じ名前 = places written the same (maybe read differently). Limited to the 範囲 when the filter is on.
+  type Hit = { kind: 'pref' | 'muni' | 'lm'; id: string; name: string; kana: string; sub: string; diff?: boolean };
+  type Tab = 'all' | 'reading' | 'name';
+  type Group = { title: string; note: string; hits: Hit[] };
+  let tab: Tab = 'all';
+  let tabs: Record<Tab, Group[]> = { all: [], reading: [], name: [] };
+  let flat: Hit[] = [];
   let hi = 0;
+  let hlIds: string[] = []; // search results lit up on the map
+  let scoped = learn && config.searchScoped;
+  const scopePrefs = () => (layer === 'lm' ? config.landmarkPrefs : config.muniPrefs);
+  const inScope = (pref: string) => { if (!scoped) return true; const s = scopePrefs(); return !s.length || s.length >= 47 || s.includes(pref); };
+  const prefName = (c: string) => db.prefByCode.get(c)?.name ?? '';
+  const hitOf = (p: Place): Hit => ({ kind: p.kind, id: p.id, name: p.name, kana: p.kana, sub: p.kind === 'pref' ? p.kana : `${prefName(p.pref)}・${p.kana}` });
+  /** Region ids on the current map for a place (a ward ↔ its city depending on 政令市＝市／区). */
+  function mapIds(id: string): string[] {
+    if (lmById.has(id)) return [id];
+    if (id.length === 2) return layer === 'muni' ? [] : [id];
+    if (layer !== 'muni') return [];
+    const m = db.muniByCode.get(id);
+    if (m?.type === 'ward' && wards === 'city' && m.cityCode) return [m.cityCode];
+    if (m?.type === 'designated' && wards === 'ward') return m.wards ?? [];
+    return [id];
+  }
+
   function search(q: string): void {
     q = q.trim();
-    if (!q) { results.innerHTML = ''; hits = []; return; }
+    if (!q) { closeResults(); return; }
     const kana = toHiragana(q, { passRomaji: false }).replace(/[a-z]/gi, '');
-    const out: Hit[] = [];
     const test = (name: string, reading: string) => name.includes(q) || (kana.length > 0 && reading.startsWith(kana));
-    for (const p of db.prefs) if (test(p.name, p.kana)) out.push({ kind: 'pref', id: p.code, name: p.name, sub: p.kana });
-    for (const d of db.designated) if (test(d.name, d.kana)) out.push({ kind: 'muni', id: d.code, name: d.name, sub: `${db.prefByCode.get(d.pref)!.name}・${d.kana}` });
-    for (const m of db.munis) {
-      const reading = m.type === 'ward' ? (m.cityKana ?? '') + m.kana : m.kana;
-      if (test(m.display, reading) || (m.type === 'ward' && test(m.name, m.kana))) out.push({ kind: 'muni', id: m.code, name: m.display, sub: `${db.prefByCode.get(m.pref)!.name}・${reading}` });
+    const exact = (p: Place) => p.name === q || p.base === q || p.short === q || (!!kana && (p.kana === kana || p.baseKana === kana));
+    const found: Place[] = [];
+    for (const p of allPlaces()) {
+      if (!inScope(p.pref)) continue;
+      if (test(p.name, p.kana) || (p.short && test(p.short, p.shortKana ?? '')) || (!!kana && p.baseKana.startsWith(kana))) found.push(p);
     }
-    for (const l of db.landmarks) if (test(l.name, l.kana) || l.alt.some((a) => kana && a.startsWith(kana))) out.push({ kind: 'lm', id: l.id, name: l.name, sub: `${l.place}・${l.kana}` });
-    hits = out.slice(0, 9);
+    found.sort((a, b) => Number(exact(b)) - Number(exact(a)) || (a.kind === 'pref' ? -1 : 0) - (b.kind === 'pref' ? -1 : 0) || a.name.length - b.name.length);
+    const all: Hit[] = found.map(hitOf);
+    for (const l of db.landmarks) {
+      if (!inScope(l.pref)) continue;
+      if (test(l.name, l.kana) || l.alt.some((a) => kana && a.startsWith(kana))) all.push({ kind: 'lm', id: l.id, name: l.name, kana: l.kana, sub: `${l.place}・${l.kana}` });
+    }
+    // keys to group by: what was typed, then what the best matches are called / read
+    const seeds = found.slice(0, 8);
+    const readKeys = [...new Set([...(kana && sameReading(kana).length ? [kana] : []), ...seeds.map((p) => p.baseKana)])].slice(0, 8);
+    const nameKeys = [...new Set([...(sameName(q).length ? [q] : []), ...seeds.map((p) => p.base)])].slice(0, 8);
+    const grouped = (keys: string[], members: (k: string) => Place[], title: (k: string, ps: Place[]) => Group['title'], note: (ps: Place[]) => string, diff: (p: Place, ps: Place[]) => boolean): Group[] => {
+      const out: Group[] = [];
+      const seen = new Set<string>();
+      for (const k of keys) {
+        const ps = members(k).filter((p) => inScope(p.pref));
+        if (ps.length < 2 || seen.has(k)) continue;
+        seen.add(k);
+        out.push({ title: title(k, ps), note: note(ps), hits: ps.map((p) => ({ ...hitOf(p), diff: diff(p, ps) })) });
+      }
+      return out;
+    };
+    const majority = (vals: string[]) => { const c = new Map<string, number>(); for (const v of vals) c.set(v, (c.get(v) ?? 0) + 1); return [...c].sort((a, b) => b[1] - a[1])[0]?.[0]; };
+    tabs = {
+      all: all.length ? [{ title: '', note: '', hits: all.slice(0, 300) }] : [],
+      reading: grouped(readKeys, sameReading, (k) => `「${k}」と読む`, (ps) => `書き方 ${new Set(ps.map((p) => p.base)).size} 通り`, (p, ps) => p.base !== majority(ps.map((x) => x.base))),
+      name: grouped(nameKeys, sameName, (k) => `「${k}」`, (ps) => { const n = new Set(ps.map((p) => p.baseKana)).size; return n > 1 ? `読み ${n} 通り` : '読みは同じ'; }, (p, ps) => p.baseKana !== majority(ps.map((x) => x.baseKana))),
+    };
+    if (!tabs[tab].length && tab !== 'all') tab = tabs.all.length ? 'all' : tab;
     hi = 0;
     renderHits();
   }
+
   function renderHits(): void {
-    results.innerHTML = hits.length
-      ? hits.map((x, i) => `<button class="ex-hit ${i === hi ? 'sel' : ''}" data-i="${i}">${icon(x.kind === 'lm' ? 'pin' : 'map')}<b>${esc(x.name)}</b><small>${esc(x.sub)}</small></button>`).join('')
-      : '<div class="ex-none">見つかりません</div>';
+    const gs = tabs[tab];
+    flat = gs.flatMap((g) => g.hits);
+    const count = (t: Tab) => tabs[t].reduce((n, g) => n + g.hits.length, 0);
+    const scopeLabel = prefSummary(scopePrefs(), '全国');
+    let i = 0;
+    const row = (x: Hit) => `<button class="ex-hit ${i === hi ? 'sel' : ''} ${x.diff ? 'diff' : ''}" data-i="${i++}">${icon(x.kind === 'lm' ? 'pin' : 'map')}<b>${config.furigana ? ruby(x.name, x.kana) : esc(x.name)}</b><small>${esc(x.sub)}</small></button>`;
+    const body = gs.length
+      ? gs.map((g) => `${g.title ? `<div class="ex-group"><b>${esc(g.title)}</b><span>${esc(g.note)}</span></div>` : ''}${g.hits.map(row).join('')}`).join('')
+      : `<div class="ex-none">${tab === 'all' ? '見つかりません' : tab === 'reading' ? '同じ読みの場所はありません' : '同じ名前の場所はありません'}${scoped ? '（範囲内）' : ''}</div>`;
+    results.innerHTML = `<div class="ex-res-head">
+        <div class="ex-tabs">${(['all', 'reading', 'name'] as Tab[]).map((t) => `<button class="${t === tab ? 'on' : ''}" data-tab="${t}">${{ all: 'すべて', reading: '同じ読み', name: '同じ名前' }[t]}<i>${count(t)}</i></button>`).join('')}</div>
+        <button class="ex-scope ${scoped ? 'on' : ''}" title="${scoped ? '範囲の中だけ検索中（クリックで全国）' : '全国を検索中（クリックで範囲だけ）'}">${icon('filter')}<span>${scoped ? esc(scopeLabel) : '全国'}</span></button>
+        <button class="ex-scope-edit" title="範囲を変える">${icon('settings')}</button>
+        <button class="ex-close" title="閉じる（esc）">${icon('x')}</button>
+      </div>
+      <div class="ex-res-body">${body}</div>
+      ${flat.length ? `<div class="ex-res-foot"><button class="ex-showmap">${icon('scan')}地図で全部見る（${flat.length}）</button><span class="dim"><kbd>↑</kbd><kbd>↓</kbd> <kbd>enter</kbd> · <kbd>tab</kbd> 切替</span></div>` : ''}`;
+    results.classList.add('open');
+    results.querySelector('.ex-hit.sel')?.scrollIntoView({ block: 'nearest' });
+    // light the results up on the map
+    hlIds = flat.map((x) => x.id);
+    if (!pickedLegend) map.setHighlights(hlIds.flatMap(mapIds));
   }
-  function choose(x: Hit | undefined): void {
-    if (!x) return;
-    input.value = '';
+  function closeResults(): void {
     results.innerHTML = '';
-    input.blur();
-    if (x.kind === 'lm') return openLandmark(x.id, true);
-    if (x.kind === 'pref') {
+    results.classList.remove('open');
+    tabs = { all: [], reading: [], name: [] };
+    flat = [];
+    hlIds = [];
+    if (!pickedLegend) map.setHighlights([]);
+  }
+  /** Open any place from a search result / card chip, switching the layer if needed. */
+  function goPlace(id: string, fly = true): void {
+    if (lmById.has(id)) return openLandmark(id, fly);
+    if (id.length === 2) {
       if (layer === 'muni') {
         // keep the municipality layer, just frame the prefecture
-        map.fitRegions(db.munis.filter((m) => m.pref === x.id).map((m) => (wards === 'city' && m.cityCode ? m.cityCode : m.code)), 700, 50);
-        showCard(placeCard(x.id, closeCard, cardOpts(x.id)));
+        map.fitRegions(db.munis.filter((m) => m.pref === id).map((m) => (wards === 'city' && m.cityCode ? m.cityCode : m.code)), 700, 50);
+        showCard(placeCard(id, closeCard, cardOpts(id)));
         return;
       }
-      return openPlace(x.id, true);
+      return openPlace(id, fly);
     }
-    const m = db.muniByCode.get(x.id)!;
+    const m = db.muniByCode.get(id)!;
     const w = m.type === 'ward' ? 'ward' : m.type === 'designated' ? 'city' : wards;
     if (w !== wards) { wards = w; setConfig('wards', w); }
     if (layer !== 'muni') setLayer('muni');
-    else { build(); if (learn) list!.setKind(layer, wards); }
-    openPlace(x.id, true);
+    else if (!map.hasRegion(id)) { build(); if (learn) list!.setKind(layer, wards); }
+    openPlace(id, fly);
+  }
+  function choose(x: Hit | undefined): void {
+    if (!x) return;
+    input.blur();
+    if (tab === 'all') { input.value = ''; closeResults(); }
+    else { hi = flat.indexOf(x); renderHits(); } // browsing a group: keep the list open
+    goPlace(x.id);
+  }
+  function showAllOnMap(): void {
+    const ids = flat.map((x) => x.id);
+    if (!ids.length) return;
+    if (layer !== 'muni' && ids.some((id) => id.length > 2 && !lmById.has(id))) setLayer('muni');
+    if (ids.some((id) => lmById.has(id)) && !pins && layer !== 'lm') { pins = true; build(); }
+    const onMap = ids.flatMap(mapIds);
+    map.setHighlights(onMap);
+    map.fitRegions(onMap, 700, 50);
   }
   input.addEventListener('input', () => search(input.value));
+  input.addEventListener('focus', () => { if (input.value.trim() && !results.classList.contains('open')) search(input.value); });
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { hi = Math.min(hits.length - 1, hi + 1); renderHits(); e.preventDefault(); }
+    if (e.key === 'ArrowDown') { hi = Math.min(flat.length - 1, hi + 1); renderHits(); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { hi = Math.max(0, hi - 1); renderHits(); e.preventDefault(); }
-    else if (e.key === 'Enter' && !e.isComposing) { choose(hits[hi]); e.preventDefault(); }
-    else if (e.key === 'Escape') { input.value = ''; results.innerHTML = ''; input.blur(); e.preventDefault(); e.stopPropagation(); }
+    else if (e.key === 'Enter' && !e.isComposing) { choose(flat[hi]); e.preventDefault(); }
+    else if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      const order: Tab[] = ['all', 'reading', 'name'];
+      tab = order[(order.indexOf(tab) + (e.shiftKey ? 2 : 1)) % 3];
+      hi = 0;
+      renderHits();
+    } else if (e.key === 'Escape') { input.value = ''; closeResults(); input.blur(); e.preventDefault(); e.stopPropagation(); }
   });
   results.addEventListener('mousedown', (e) => {
-    const b = (e.target as Element).closest('.ex-hit') as HTMLElement | null;
-    if (b) { e.preventDefault(); choose(hits[Number(b.dataset.i)]); }
+    const t = e.target as Element;
+    e.preventDefault(); // keep the input focused
+    const b = t.closest('.ex-hit') as HTMLElement | null;
+    if (b) { choose(flat[Number(b.dataset.i)]); return; }
+    const tb = t.closest('[data-tab]') as HTMLElement | null;
+    if (tb) { tab = tb.dataset.tab as Tab; hi = 0; playClick(); renderHits(); return; }
+    if (t.closest('.ex-scope')) {
+      scoped = !scoped;
+      if (learn) setConfig('searchScoped', scoped);
+      playClick();
+      search(input.value);
+      return;
+    }
+    if (t.closest('.ex-scope-edit')) {
+      const muni = layer !== 'lm';
+      openPrefPicker(muni ? '検索する範囲（市区町村）' : '検索する範囲（ランドマーク）', scopePrefs().length ? scopePrefs() : db.prefs.map((p) => p.code), () => '', (codes) => {
+        setConfig(muni ? 'muniPrefs' : 'landmarkPrefs', !muni && codes.length === 47 ? [] : codes);
+        scoped = true;
+        if (learn) { setConfig('searchScoped', true); list?.setKind(layer, wards); }
+        search(input.value);
+      });
+      return;
+    }
+    if (t.closest('.ex-showmap')) { playClick(); showAllOnMap(); return; }
+    if (t.closest('.ex-close')) { input.value = ''; closeResults(); input.blur(); }
   });
 
   // ---------------------------------------------------------- toolbar
@@ -354,7 +569,26 @@ export function exploreScreen(arg?: unknown): Screen {
     } else if (b.dataset.t === 'learn') setLearn(!learn);
     else if (b.dataset.t === 'pins') { pins = !pins; build(); }
     else if (b.dataset.t === 'names') { names = !names; map.setShowNames(names); b.classList.toggle('active', names); }
+    else if (b.dataset.t === 'furi') toggleFuri();
+    else if (b.dataset.t === 'colors') $('.ex-colors').classList.toggle('hidden');
   });
+  el.querySelector('.ex-colors')!.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('[data-cv]') as HTMLElement | null;
+    if (!b) return;
+    playClick();
+    $('.ex-colors').classList.add('hidden');
+    setView(b.dataset.cv as ColorView);
+  });
+  document.addEventListener('pointerdown', closeColorMenu);
+  function closeColorMenu(e: PointerEvent): void {
+    if (!(e.target as HTMLElement).closest?.('.colors-group')) $('.ex-colors').classList.add('hidden');
+  }
+  function toggleFuri(): void {
+    setConfig('furigana', !config.furigana);
+    el.querySelector('[data-t="furi"]')!.classList.toggle('active', config.furigana);
+    map.refreshNames();
+    if (results.classList.contains('open')) renderHits();
+  }
   el.querySelector('.map-controls')!.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('.zin')) map.zoomBy(1.7);
@@ -380,6 +614,8 @@ export function exploreScreen(arg?: unknown): Screen {
       if (e.key === '-') { map.zoomBy(1 / 1.7); return true; }
       if (e.key === '0') { learn ? fitList(650) : map.fitAll(650); return true; }
       if (e.key === 'n') { names = !names; map.setShowNames(names); el.querySelector('[data-t="names"]')!.classList.toggle('active', names); return true; }
+      if (e.key === 'f') { toggleFuri(); return true; }
+      if (e.key === 'c') { const order = COLOR_VIEWS.map(([v]) => v); setView(order[(order.indexOf(view) + 1) % order.length]); return true; }
       if (e.key === 'l') { playClick(); setLearn(!learn); return true; }
       if (!learn) return;
       if (e.key === 'ArrowDown') { step(1); return true; }
@@ -388,6 +624,6 @@ export function exploreScreen(arg?: unknown): Screen {
       if (e.key === ' ' && selected) { playClick(); setLearned(selected, !isLearned(selected)); return true; }
       if (e.key === 'm' && cardOpen) { slot.querySelector<HTMLTextAreaElement>('.memo-text')?.focus(); return true; }
     },
-    destroy() { offLearned(); list?.destroy(); stopVoice(); map.destroy(); },
+    destroy() { offLearned(); list?.destroy(); stopVoice(); map.destroy(); document.removeEventListener('pointerdown', closeColorMenu); },
   };
 }

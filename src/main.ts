@@ -21,6 +21,7 @@ import { applyTheme, applyFont } from './theme';
 import { loadCore } from './data';
 import { prewarmMaps } from './map';
 import { initMemos } from './memo';
+import { initBackup } from './backup';
 import { openCommandLine, isCommandLineOpen } from './commandline';
 import { preloadSounds, playClick } from './sound';
 import { speak } from './voice';
@@ -83,7 +84,7 @@ document.addEventListener('click', (e) => { if ((e.target as HTMLElement).closes
 if (onlineEnabled()) onAuth((u) => { const l = document.querySelector('.acc-label'); if (l) l.textContent = u ? displayName(u) : ''; });
 
 document.addEventListener('keydown', (e) => {
-  if (isCommandLineOpen() || document.querySelector('.modal-bg')) return;
+  if (isCommandLineOpen() || document.querySelector('.modal-bg, .memo-portal')) return; // the big memo handles its own keys (esc closes it)
   const ctrlP = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p';
   if (e.key === 'Escape' || ctrlP) {
     e.preventDefault();
@@ -122,6 +123,7 @@ loadCore((f) => (fill.style.width = `${Math.round(f * 100)}%`))
     window.setTimeout(() => loader.remove(), 400);
     void go('home');
     void initMemos();
+    initBackup();
     // triangulate the overview map in background workers while the home screen is up
     window.setTimeout(prewarmMaps, 300);
   })

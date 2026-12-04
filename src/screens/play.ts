@@ -1,9 +1,10 @@
-import { h, go, type Screen, fmtTime, shake, esc } from '../ui';
+import { h, go, type Screen, fmtTime, shake, esc, toast } from '../ui';
 import { icon } from '../icons';
+import type { ZoomTransform } from 'd3-zoom';
 import { MapView, allPrefDefs, prefDef, muniDefs, type RegionDef, type Scene } from '../map';
 import { Game, prefItems, muniItems, landmarkItems, type GameSettings, type Item, type Answer } from '../game';
 import { KanaBuffer, keyChar } from '../kana';
-import { config } from '../config';
+import { config, setConfig } from '../config';
 import { playClick, playCorrect, playWrong, playFinish, playStrike, preloadSounds } from '../sound';
 import { db, nameOf, readingOf } from '../data';
 import { landmarkCard, placeCard } from '../card';
@@ -11,6 +12,49 @@ import { stepCarousel } from '../carousel';
 import { speak, audioKey, stopVoice } from '../voice';
 
 const STRIKE_LINES = ['そこじゃないって！', 'ちゃうちゃう！', 'ハズレ〜', 'ブッブー！', 'ちがうよ〜', 'おしい…？'];
+const FOCUS_LABEL = { off: '答えにズーム：オフ', miss: '答えにズーム：まちがえた時だけ', all: '答えにズーム：毎回' } as const;
+
+export const ruby = (name: string, kana: string) => `<ruby>${esc(name)}<rt>${esc(kana)}</rt></ruby>`;
+
+/** Map scene, question pool and fitted view of a quiz (the result screen's recap map uses the same). */
+export function quizScene(settings: GameSettings): { scene: Scene; pool: Item[]; fit: (map: MapView, ms?: number) => void; whole: boolean } {
+  const cat = settings.category;
+  if (cat === 'pref') {
+    return {
+      // 沖縄 as an inset and clickable sea around the island prefectures (both in 設定)
+      scene: { regions: allPrefDefs(), inset: config.okinawaInset ? '47' : undefined, zones: config.waterZones ? ['42', '46', '47'] : undefined },
+      pool: prefItems(),
+      whole: true,
+      fit: (map, ms = 0) => map.fitAll(ms),
+    };
+  }
+  if (cat === 'muni') {
+    const sel = new Set(settings.prefs);
+    const regions: RegionDef[] = [];
+    const context: RegionDef[] = [];
+    for (const p of db.prefs) {
+      if (sel.has(p.code)) {
+        const d = muniDefs(p.code, settings.wards, settings.northern);
+        regions.push(...d.regions);
+        context.push(...d.context);
+      } else context.push(prefDef(p.code));
+    }
+    return {
+      scene: { context, regions, outlines: settings.prefs.map(prefDef) },
+      pool: muniItems(regions),
+      whole: sel.size >= 40,
+      fit: (map, ms = 0) => (sel.size >= 40 ? map.fitAll(ms) : map.fitCore(regions.map((r) => r.id), ms)),
+    };
+  }
+  const pool = landmarkItems(settings.prefs);
+  const ids = new Set(pool.map((i) => i.id));
+  return {
+    scene: { context: allPrefDefs(), brightContext: true, pins: db.landmarks.filter((l) => ids.has(l.id)).map((l) => ({ id: l.id, x: l.x, y: l.y })) },
+    pool,
+    whole: !settings.prefs.length,
+    fit: (map, ms = 0) => (settings.prefs.length ? map.fitCore(pool.map((i) => i.id), ms) : map.fitAll(ms)),
+  };
+}
 
 export function playScreen(arg: unknown): Screen {
   const settings = arg as GameSettings;
@@ -22,6 +66,7 @@ export function playScreen(arg: unknown): Screen {
   const hard = settings.difficulty === 'hard';
   const hardcore = settings.difficulty === 'hardcore'; // one miss ends the run, no strikes
   const maxStrikes = hardcore ? 1 : Math.max(1, config.strikes);
+  const furiOk = mode === 'click'; // furigana would give the answer away in the reading modes (and flags have no name)
 
   const el = h(`<section class="play ${reading ? 'reading' : 'click'} ${flagMode ? 'flag-mode' : ''} cat-${cat}">
     <div class="map-wrap"></div>
@@ -47,11 +92,15 @@ export function playScreen(arg: unknown): Screen {
       <button class="icon-btn zin" title="ズームイン">${icon('plus')}</button>
       <button class="icon-btn zout" title="ズームアウト">${icon('minus')}</button>
       <button class="icon-btn zfit" title="全体表示">${icon('scan')}</button>
+      <button class="icon-btn lock-btn" title="地図を固定（l）：ドラッグ・ホイールで動かない"></button>
+      ${yomi ? '' : `<button class="icon-btn focus-btn" title="">${icon('locate')}<i class="focus-dot"></i></button>`}
+      ${furiOk ? '<button class="icon-btn furi-btn" title="ふりがな（f）"><span class="furi-ico">ふ</span></button>' : ''}
       <button class="icon-btn skip" title="スキップ（shift+enter）">${icon('skip')}</button>
     </div>
     <div class="play-hints">
       ${reading ? '<span><kbd>enter</kbd> 回答</span>' : ''}
       <span><kbd>shift</kbd>+<kbd>enter</kbd> スキップ</span>
+      ${reading ? '' : `<span><kbd>l</kbd> 固定</span>${furiOk ? '<span><kbd>f</kbd> ふりがな</span>' : ''}`}
       <span><kbd>tab</kbd> リスタート</span>
       <span><kbd>esc</kbd> コマンド</span>
     </div>
@@ -62,40 +111,18 @@ export function playScreen(arg: unknown): Screen {
   const qName = $('.q-name'), qHint = $('.q-hint'), qFacts = $('.q-facts'), fb = $('.feedback'), slot = $('.card-slot');
 
   // ---------------------------------------------------------- scene + pool
-  let scene: Scene;
-  let pool: Item[];
-  let fit: () => void;
   const map = new MapView($('.map-wrap'));
-  if (cat === 'pref') {
-    scene = { regions: allPrefDefs() };
-    pool = prefItems();
-    fit = () => map.fitAll(0);
-  } else if (cat === 'muni') {
-    const sel = new Set(settings.prefs);
-    const regions: RegionDef[] = [];
-    const context: RegionDef[] = [];
-    for (const p of db.prefs) {
-      if (sel.has(p.code)) {
-        const d = muniDefs(p.code, settings.wards, settings.northern);
-        regions.push(...d.regions);
-        context.push(...d.context);
-      } else context.push(prefDef(p.code));
-    }
-    scene = { context, regions, outlines: settings.prefs.map(prefDef) };
-    pool = muniItems(regions);
-    fit = () => (sel.size >= 40 ? map.fitAll(0) : map.fitCore(regions.map((r) => r.id)));
-  } else {
-    pool = landmarkItems(settings.prefs);
-    const ids = new Set(pool.map((i) => i.id));
-    scene = { context: allPrefDefs(), brightContext: true, pins: db.landmarks.filter((l) => ids.has(l.id)).map((l) => ({ id: l.id, x: l.x, y: l.y })) };
-    fit = () => (settings.prefs.length ? map.fitCore(pool.map((i) => i.id)) : map.fitAll(0));
-  }
-  map.setScene(scene);
+  const qs = quizScene(settings);
+  const pool: Item[] = qs.pool;
+  let fitted = false;
+  const fit = (ms = 0) => { fitted = true; homeView = null; qs.fit(map, ms); };
+  map.setScene(qs.scene);
+  map.setLocked(config.mapLock);
   void map.ready.then(() => {
-    const wholeJapan = cat === 'pref' || (cat === 'landmark' && !settings.prefs.length) || settings.prefs.length >= 40;
     const top = $('.prompt').getBoundingClientRect().bottom - map.root.getBoundingClientRect().top;
-    map.insets = wholeJapan ? { top: 10, right: 0, bottom: 20, left: 0 } : { top: Math.max(0, top - 10), right: 0, bottom: 20, left: 0 };
+    map.insets = qs.whole ? { top: 10, right: 0, bottom: 20, left: 0 } : { top: Math.max(0, top - 10), right: 0, bottom: 20, left: 0 };
     fit();
+    if (yomi && config.quizCamera === 'follow' && game.current) map.centerOn(game.current.id, 0);
   });
   preloadSounds();
 
@@ -111,6 +138,8 @@ export function playScreen(arg: unknown): Screen {
   const kanaFor = (id: string) => lmById.get(id)?.kana ?? readingOf(id);
   const labelHtml = (id: string, withKana = config.showReadingOnAnswer) =>
     `${esc(nameFor(id))}${withKana ? `<small>${esc(kanaFor(id))}</small>` : ''}`;
+  const furi = () => furiOk && config.furigana;
+  const nameHtml = (it: Item) => (furi() ? ruby(it.name, it.kana) : esc(it.name));
 
   // preload upcoming flags so they appear instantly
   if (flagMode) for (const it of game.queue.slice(0, 6)) if (it.flag) new Image().src = it.flag;
@@ -156,14 +185,15 @@ export function playScreen(arg: unknown): Screen {
       const next = game.queue[game.index + 3];
       if (next?.flag) new Image().src = next.flag;
     } else {
-      qName.textContent = it.name;
+      qName.innerHTML = nameHtml(it);
       qName.classList.toggle('long', it.name.length > 7);
+      qName.classList.toggle('furi', furi());
       qHint.textContent = it.hint ? `（${it.hint}）` : '';
       qFacts.textContent = it.facts ?? '';
     }
     // the question follows the cursor (click / flag modes), so you don't have to look up
     const cq = el.querySelector('.cursor-q') as HTMLElement | null;
-    if (cq) cq.innerHTML = flagMode ? (it.flag ? `<img src="${it.flag}" alt="">` : '') : esc(it.name);
+    if (cq) cq.innerHTML = flagMode ? (it.flag ? `<img src="${it.flag}" alt="">` : '') : nameHtml(it);
     const pop = flagMode ? $('.q-flag') : qName;
     pop.classList.remove('pop');
     void pop.offsetWidth;
@@ -173,9 +203,11 @@ export function playScreen(arg: unknown): Screen {
     placeLocked = yomi;
     setSelected(null);
     if (yomi) {
-      // show where it is: the map is for looking, not for answering
+      // show where it is: the map is for looking, not for answering. Either every place glides to the centre,
+      // or the map stays put and a place too small to see is shown magnified in a lens (設定 → 地図)
       map.setSelected(it.id);
-      if (!map.inView(it.id)) map.fitRegions([it.id], 600, 120, cat === 'landmark' ? 10 : 40);
+      if (config.quizCamera === 'fit' && cat !== 'landmark') map.setLoupe(it.id);
+      else if (fitted) map.centerOn(it.id);
     }
     game.begin();
     updateStats();
@@ -207,7 +239,7 @@ export function playScreen(arg: unknown): Screen {
 
   /** A wrong try. Returns true when the strikes are used up (caller then reveals the answer). */
   function strike(clicked: string | null, why: 'place' | 'reading'): boolean {
-    const n = game.strike();
+    const n = game.strike(why === 'place' ? clicked : null);
     renderStrikes();
     if (n >= maxStrikes) return true;
     playStrike(n);
@@ -270,6 +302,7 @@ export function playScreen(arg: unknown): Screen {
     feedback(a);
     updateStats();
     if (config.autoSpeak) speak(audioKey(item.id), item.kana);
+    focusAnswer(item.id, a.ok, cat === 'landmark' ? null : a.ok ? 1100 : 2000);
     if (hardcore && !a.ok) { finish(); return; }
     if (cat === 'landmark') openCard(a);
     else if (game.done) finish();
@@ -333,18 +366,82 @@ export function playScreen(arg: unknown): Screen {
     }));
     if (!a.ok) {
       map.showLabel(lm.id, labelHtml(lm.id, true), 'answer', 2600);
-      if (!map.inView(lm.id)) map.fitRegions([lm.id], 700, 120, 10);
+      if (!focusing && !map.inView(lm.id)) map.fitRegions([lm.id], 700, 120, 10);
     }
   }
 
-  /** Non-blocking info panel for a prefecture / municipality (the game keeps going). */
+  /** Non-blocking info panel for a prefecture / municipality / landmark (the game keeps going). */
   function openInfo(id: string): void {
-    showCard(placeCard(id, hideCard, { memo: 'auto' }));
+    const lm = lmById.get(id);
+    if (lm) showCard(landmarkCard(lm, { onClose: hideCard, memo: 'auto' }));
+    else showCard(placeCard(id, hideCard, { memo: 'auto' }));
   }
+
+  // ---------------------------------------------------------- answer focus: glide to the answered place, then back
+  let homeView: ZoomTransform | null = null; // where to come back to
+  let focusing = false;
+  let backTimer = 0;
+  /** `hold` = ms before gliding back (null: stay until the card closes). */
+  function focusAnswer(id: string, ok: boolean, hold: number | null): void {
+    const f = config.answerFocus;
+    if (f === 'off' || yomi || (f === 'miss' && ok) || !fitted) return;
+    if (!homeView) homeView = map.saveView();
+    focusing = true;
+    map.focusOn(id, { fill: cat === 'muni' ? 0.22 : 0.3, maxStep: 3 });
+    clearTimeout(backTimer);
+    if (hold !== null) backTimer = window.setTimeout(focusBack, hold);
+  }
+  function focusBack(): void {
+    clearTimeout(backTimer);
+    if (homeView) map.restoreView(homeView);
+    homeView = null;
+    focusing = false;
+  }
+  // you moved the map yourself: it stays where you put it
+  map.onUserMove = () => { clearTimeout(backTimer); homeView = null; focusing = false; };
+
+  function renderControls(): void {
+    const lock = $('.lock-btn');
+    lock.innerHTML = icon(config.mapLock ? 'lock' : 'unlock');
+    lock.classList.toggle('on', config.mapLock);
+    const fbtn = el.querySelector('.focus-btn') as HTMLElement | null;
+    if (fbtn) {
+      fbtn.title = `${FOCUS_LABEL[config.answerFocus]}（クリックで切り替え）`;
+      fbtn.dataset.mode = config.answerFocus;
+      fbtn.classList.toggle('on', config.answerFocus !== 'off');
+    }
+    el.querySelector('.furi-btn')?.classList.toggle('on', config.furigana);
+  }
+  function toggleLock(): void {
+    setConfig('mapLock', !config.mapLock);
+    map.setLocked(config.mapLock);
+    renderControls();
+    toast(config.mapLock ? `${icon('lock')}地図を固定しました（クリックしても動きません）` : `${icon('unlock')}地図の固定を解除`, 1400);
+  }
+  function cycleFocus(): void {
+    const next = { off: 'miss', miss: 'all', all: 'off' } as const;
+    setConfig('answerFocus', next[config.answerFocus]);
+    renderControls();
+    toast(FOCUS_LABEL[config.answerFocus], 1400);
+  }
+  function toggleFuri(): void {
+    if (!furiOk) return;
+    setConfig('furigana', !config.furigana);
+    renderControls();
+    const it = game.current;
+    if (it && state === 'playing') {
+      qName.innerHTML = nameHtml(it);
+      qName.classList.toggle('furi', furi());
+      const cq = el.querySelector('.cursor-q');
+      if (cq) cq.innerHTML = nameHtml(it);
+    }
+  }
+  renderControls();
 
   function closeCard(): void {
     if (state !== 'card') return;
     hideCard();
+    if (focusing) focusBack();
     state = 'playing';
     playClick();
     if (game.done) finish();
@@ -359,12 +456,13 @@ export function playScreen(arg: unknown): Screen {
   }
 
   // ---------------------------------------------------------- events
+  // the question follows the mouse; where it sits is a setting (default: just right of the pointer, centred)
   const cursorQ = el.querySelector('.cursor-q') as HTMLElement | null;
   if (cursorQ) {
     el.addEventListener('mousemove', (e) => {
       const r = el.getBoundingClientRect();
-      cursorQ.style.transform = `translate(${e.clientX - r.left + 16}px, ${e.clientY - r.top + 18}px)`;
-      cursorQ.classList.toggle('show', state === 'playing' && !!(e.target as HTMLElement).closest('.map-wrap'));
+      cursorQ.style.transform = cursorTransform(e.clientX - r.left, e.clientY - r.top);
+      cursorQ.classList.toggle('show', state === 'playing' && config.cursorLabel !== 'off' && !!(e.target as HTMLElement).closest('.map-wrap'));
     });
     el.addEventListener('mouseleave', () => cursorQ.classList.remove('show'));
   }
@@ -374,7 +472,10 @@ export function playScreen(arg: unknown): Screen {
     const t = e.target as HTMLElement;
     if (t.closest('.zin')) map.zoomBy(1.7);
     else if (t.closest('.zout')) map.zoomBy(1 / 1.7);
-    else if (t.closest('.zfit')) fit();
+    else if (t.closest('.zfit')) fit(500);
+    else if (t.closest('.lock-btn')) toggleLock();
+    else if (t.closest('.focus-btn')) cycleFocus();
+    else if (t.closest('.furi-btn')) toggleFuri();
     else if (t.closest('.skip')) skip();
     const show = t.closest('.fb-show') as HTMLElement | null;
     if (show) map.fitRegions([show.dataset.id!], 700, 120, 40);
@@ -409,14 +510,31 @@ export function playScreen(arg: unknown): Screen {
       } else {
         if (e.key === '+' || e.key === '=') { map.zoomBy(1.7); return true; }
         if (e.key === '-') { map.zoomBy(1 / 1.7); return true; }
-        if (e.key === '0') { fit(); return true; }
+        if (e.key === '0') { fit(500); return true; }
+        if (e.key === 'l' && !e.ctrlKey && !e.metaKey) { toggleLock(); return true; }
+        if (e.key === 'f' && !e.ctrlKey && !e.metaKey && furiOk) { toggleFuri(); return true; }
       }
     },
     destroy() {
       clearInterval(timer);
       clearTimeout(fbTimer);
+      clearTimeout(backTimer);
       stopVoice();
       map.destroy();
     },
   };
+}
+
+/** Where the question floats next to the pointer (設定 → カーソル). */
+export function cursorTransform(x: number, y: number): string {
+  const custom = config.cursorStyle !== 'default';
+  const gap = custom ? Math.round(config.cursorSize / 2) + 8 : 18;
+  const down = custom ? gap : 26; // the OS arrow hangs below its tip
+  switch (config.cursorLabel) {
+    case 'below-right': return `translate(${x + 16}px, ${y + 20}px)`;
+    case 'below': return `translate(${x}px, ${y + down}px) translateX(-50%)`;
+    case 'above': return `translate(${x}px, ${y - gap + 2}px) translate(-50%, -100%)`;
+    case 'left': return `translate(${x - gap}px, ${y}px) translate(-100%, -50%)`;
+    default: return `translate(${x + gap}px, ${y}px) translateY(-50%)`;
+  }
 }

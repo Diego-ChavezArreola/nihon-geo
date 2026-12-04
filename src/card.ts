@@ -5,6 +5,7 @@ import { icon } from './icons';
 import { db, flagUrl, wikiImg, type Landmark } from './data';
 import { carousel, slidesFromWiki, type Slide } from './carousel';
 import { memoPad } from './memo';
+import { placeById, sameName, sameReading, type Place } from './colorviews';
 
 export const sayBtn = (key: string, kana: string) =>
   `<button class="say" data-say="${esc(key)}" data-kana="${esc(kana)}" title="発音を聞く">${icon('volume')}</button>`;
@@ -56,14 +57,42 @@ export interface CardOpts {
   /** ctrl+enter in the memo text (defaults to onNext) */
   onSubmit?: () => void;
   submitLabel?: string;
+  /** place card: chips for places with the same name / reading (自由探索; they carry data-place) */
+  related?: boolean;
+}
+
+/** YouTube thumbnail that turns into the player when clicked. */
+const videoHtml = (v: { id: string; title: string; length: string }, channel: string, small = false) =>
+  `<div class="card-video ${small ? 'small' : ''}" data-vid="${v.id}">
+    <button class="video-thumb" style="background-image:url(https://i.ytimg.com/vi/${v.id}/${small ? 'mqdefault' : 'hqdefault'}.jpg)">${icon('video')}${small ? '' : '<span>動画を再生</span>'}</button>
+    <div class="video-meta">${esc(v.title)}<br><small>${esc(channel)} · ${v.length}</small></div></div>`;
+function bindVideos(el: HTMLElement): void {
+  el.querySelectorAll<HTMLElement>('.card-video').forEach((v) => v.querySelector('.video-thumb')?.addEventListener('click', () => {
+    const id = v.dataset.vid!;
+    v.classList.remove('small');
+    v.querySelector('.video-thumb')!.replaceWith(h(`<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&hl=ja&cc_lang_pref=ja" title="YouTube" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"></iframe>`));
+  }));
+}
+
+const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
+
+/** Chips for the places that share this one's name or its reading. */
+function relatedHtml(code: string): string {
+  const me = placeById(code);
+  if (!me) return '';
+  const pref = (p: Place) => (p.kind === 'pref' ? '' : (db.prefByCode.get(p.pref)?.name ?? '') + '・');
+  const chip = (p: Place, mark: boolean) => `<button class="chip rel ${mark ? 'diff' : ''}" data-place="${p.id}">${esc(p.name)}<small>${esc(pref(p) + p.kana)}</small></button>`;
+  const cap = (a: string[]) => (a.length > 14 ? a.slice(0, 14).join('') + `<span class="dim">ほか ${a.length - 14}</span>` : a.join(''));
+  const names = sameName(me.base).filter((p) => p.id !== code);
+  const reads = sameReading(me.baseKana).filter((p) => p.id !== code && p.base !== me.base);
+  let out = '';
+  if (names.length) out += `<div class="card-sub">同じ名前<span class="dim">（${me.base}）${names.some((p) => p.baseKana !== me.baseKana) ? ' · <b class="diff-note">読みがちがう</b>ものあり' : ''}</span></div><div class="card-chips">${cap(names.map((p) => chip(p, p.baseKana !== me.baseKana)))}</div>`;
+  if (reads.length) out += `<div class="card-sub">同じ読み<span class="dim">（${me.baseKana}）· 字がちがう</span></div><div class="card-chips">${cap(reads.map((p) => chip(p, false)))}</div>`;
+  return out;
 }
 
 export function landmarkCard(lm: Landmark, opts: CardOpts & { onClose?: () => void }): HTMLElement {
-  const video = lm.video
-    ? `<div class="card-video" data-vid="${lm.video.id}">
-        <button class="video-thumb" style="background-image:url(https://i.ytimg.com/vi/${lm.video.id}/hqdefault.jpg)">${icon('video')}<span>動画を再生</span></button>
-        <div class="video-meta">${esc(lm.video.title)}<br><small>${esc(lm.video.channel)} · ${lm.video.length}</small></div></div>`
-    : '';
+  const video = lm.video ? videoHtml(lm.video, lm.video.channel) : '';
   const el = h(`<aside class="info-card">
     ${opts.onClose ? `<button class="card-close" title="閉じる">${icon('x')}</button>` : ''}
     <div class="gallery"></div>
@@ -85,11 +114,7 @@ export function landmarkCard(lm: Landmark, opts: CardOpts & { onClose?: () => vo
   if (opts.memo) slot.replaceWith(memoPad({ key: 'lm:' + lm.id, text: lm.name, photo: firstPhoto('lm:' + lm.id, lm.image ? lm.image : undefined), collapsed: opts.memo === 'auto', onSubmit: opts.onSubmit ?? opts.onNext, submitLabel: opts.submitLabel }));
   else slot.remove();
   if (opts.head) el.querySelector('.card-body')!.prepend(opts.head);
-  const v = el.querySelector('.card-video') as HTMLElement | null;
-  v?.querySelector('.video-thumb')?.addEventListener('click', () => {
-    const id = v.dataset.vid!;
-    v.querySelector('.video-thumb')!.replaceWith(h(`<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&hl=ja&cc_lang_pref=ja" title="YouTube" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"></iframe>`));
-  });
+  bindVideos(el);
   el.querySelector('.card-next')?.addEventListener('click', () => opts.onNext?.());
   el.querySelector('.card-close')?.addEventListener('click', () => opts.onClose?.());
   return el;
@@ -118,6 +143,8 @@ export function placeCard(code: string, onClose: () => void, opts: CardOpts = {}
     if (m!.type === 'designated') rows.push(['区の数', String(m!.wards?.length ?? 0)]);
   }
   const lms = db.landmarks.filter((l) => (isPref ? l.pref === code : l.muni === code || (m?.type === 'designated' && m.wards?.includes(l.muni))));
+  const site = db.sites[code];
+  const vids = isPref ? db.videos[code] ?? [] : [];
   const el = h(`<aside class="info-card place">
     <button class="card-close" title="閉じる">${icon('x')}</button>
     <div class="gallery"></div>
@@ -129,13 +156,20 @@ export function placeCard(code: string, onClose: () => void, opts: CardOpts = {}
       </div>
       <div class="memo-slot"></div>
       <table class="card-table">${rows.map(([k, v]) => `<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('')}</table>
-      ${wiki ? `<p class="card-summary">${esc(wiki.s)}</p><a class="card-link" href="https://ja.wikipedia.org/wiki/${encodeURIComponent(wiki.t)}" target="_blank" rel="noopener">${icon('external')}Wikipedia で続きを読む</a>` : ''}
+      ${wiki ? `<p class="card-summary">${esc(wiki.s)}</p>` : ''}
+      <div class="card-links">
+        ${wiki ? `<a class="card-link" href="https://ja.wikipedia.org/wiki/${encodeURIComponent(wiki.t)}" target="_blank" rel="noopener">${icon('external')}Wikipedia で続きを読む</a>` : ''}
+        ${site ? `<a class="card-link site" href="${esc(site)}" target="_blank" rel="noopener" title="${esc(site)}">${icon('globe')}公式サイト<small>${esc(host(site))}</small></a>` : ''}
+      </div>
       ${lms.length ? `<div class="card-sub">ランドマーク</div><div class="card-chips">${lms.map((l) => `<button class="chip" data-lm="${l.id}">${icon('pin')}${esc(l.name)}</button>`).join('')}</div>` : ''}
+      ${vids.length ? `<div class="card-sub">${icon('video')}スーツ旅行で見る</div><div class="card-videos">${vids.map((v, i) => videoHtml(v, 'スーツ 旅行 / Suit Travel', i > 0)).join('')}</div>` : ''}
+      ${opts.related ? relatedHtml(code) : ''}
     </div>
   </aside>`);
   mountGallery(el.querySelector('.gallery') as HTMLElement, code, name);
   el.querySelector('.card-flag')?.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.toggle('big'));
   el.querySelector('.card-close')?.addEventListener('click', onClose);
+  bindVideos(el);
   const slot = el.querySelector('.memo-slot')!;
   if (opts.memo) slot.replaceWith(memoPad({ key: code, text: name, shape: code, flag, photo: firstPhoto(code), collapsed: opts.memo === 'auto', onSubmit: opts.onSubmit, submitLabel: opts.submitLabel }));
   else slot.remove();

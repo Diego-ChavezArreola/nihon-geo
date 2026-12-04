@@ -33,9 +33,29 @@ Each quiz has four modes (旗 is available for 県 and 市区町村 only):
 
 **GeoGuessr:** the 学習 list has a GeoGuessr row. Its link opens Sumomo's 「市町村学習用マップ」 on GeoGuessr (one location per municipality, chosen so the town's name is visible without moving): the prefecture's own map when the list is one prefecture, a regional map when it is exactly one region (東北・関東・中部・近畿・中国・四国・九州沖縄: Sumomo's locations merged per region and published from this project's `geoguessr-regions/` files, credited to Sumomo), otherwise the whole-country map. With the dev server, 全部 / まだ also rewrite a map-making.app map 「日本geo 練習」 with just the list's places (or the ones not ticked yet) and offer a GeoGuessr JSON for GeoGuessr's Map Maker → Import. Those places come from a base map 「市区町村」 holding the same 1,741 Sumomo locations, tagged with prefecture, name and code (京都府久御山町 has no location in the source). The dev-server part (`vite.config.js`) needs `MMA_API_KEY`, `MMA_BASE_MAP` and `MMA_PRACTICE_MAP` in `.env.local`, so the key never reaches the page.
 
-**Pronunciation:** after every answer the place name is played, and every answer and side panel has a 🔊 button (auto-play and volume are in 設定). The public site has no recordings of its own. In 設定 → 自分の音声サーバー you can point it at your own local audio endpoint in Yomitan's audio-source format (`http://127.0.0.1:5050/?term={term}&reading={reading}`, e.g. Yomitan's local audio server); the URL stays in your browser. Each place is looked up once, the first time it is played (one or two requests), and the answer is remembered in the browser, so replays never call the server again. With auto-play on, every new place you answer triggers a lookup, so be careful with endpoints that have rate limits or charge per request. Endpoints that browsers can't read (no CORS) won't work. Places with no recording are read from their hiragana by the browser's Japanese voice, so the reading is always correct.
+**Pronunciation:** after every answer the place name is played, and every answer and side panel has a 🔊 button (auto-play and volume are in 設定). On the public site each place has a pre-made text-to-speech clip (1,960 places). The pitch accent is set only where a dictionary (NHK, 大辞泉) lists one for that name and reading; every other place is read with the TTS default accent rather than a guessed one. In 設定 → 自分の音声サーバー you can point it at your own local audio endpoint in Yomitan's audio-source format (`http://127.0.0.1:5050/?term={term}&reading={reading}`, e.g. Yomitan's local audio server); the URL stays in your browser. Each place is looked up once, the first time it is played (one or two requests), and the answer is remembered in the browser, so replays never call the server again. With auto-play on, every new place you answer triggers a lookup, so be careful with endpoints that have rate limits or charge per request. Endpoints that browsers can't read (no CORS) won't work. Places with neither a clip nor a recording are read from their hiragana by the browser's Japanese voice, so the reading is always correct.
 
 **Strikes:** a wrong click flashes yellow with a 「そこじゃないって！」-style message, and the third miss reveals the answer. You can set this to 1, 3 or 5 misses in 設定 or with `esc`. After each answer, the **詳しく** button opens a side panel with a photo carousel, the flag, facts and a Wikipedia summary. The same panel appears when you click a place in 自由探索.
+
+**Recap map:** the result screen shows a map of your misses: the right place in red, the place you clicked in yellow, with an arrow from your answer to the right one. すべて adds the questions you got right. Clicking a row in the table flies there.
+
+**Map:**
+
+- `l` or the 🔒 button locks the map (no drag or wheel; clicks only answer).
+- The 📍 button (or 設定 → 地図) glides the answered place to the centre, enlarges it, then goes back: off / only on misses / every answer.
+- Camera moves are smooth: short hops glide, long ones zoom out and back in. Nothing animates when the system asks for reduced motion.
+- In the 県 quiz, Okinawa's main island and the islands around it are shown magnified in a frame at the bottom right (the usual layout of maps of Japan) and slide back to their real place when you zoom out. The sea around Nagasaki's, Kagoshima's and Okinawa's islands is clickable too.
+- In the 読みだけ (reading only) quiz the map either glides each place to the centre, or stays still and shows places too small to see in a magnifier lens at the bottom right (設定 → 地図).
+- Name labels stay up and fade smoothly while you drag.
+- `f` or the ふ button toggles furigana at any time (click mode and free roam).
+
+**Cursor:** 設定 → カーソル offers crosshair, dot, ring or crosshair-dot in any colour and size, or your own image. It applies to the map only or to the whole site. The question name that follows the cursor during a test can sit to the right (default), left, above or below it.
+
+**Memo pad:** any number of memos per place (one for the name, one for the flag, one for the shape…). Double-click a tab to rename it. ⛶ opens a big canvas (`esc` to go back).
+
+**Free roam:** 🎨 色分け (`c`) colours municipalities by how their 市・区・町・村 is read (し / く / まち / ちょう / むら / そん), by type, by region, or by hand with your own palette. Click a legend entry to light up just those places. Search results are split into すべて / 同じ読み / 同じ名前 tabs (e.g. the 府中s that are read differently), can be limited to your study scope or the whole country, and light up on the map. Place cards link the **official website** (Wikidata), prefectures add **スーツ旅行** (Suit Travel) videos, and places sharing the name or reading are one click away.
+
+**Your data:** 設定 → データ saves settings, personal bests, ticks, colours and memos to one JSON file and loads it back, no account needed.
 
 When a municipality name appears more than once in the pool, the prefecture is shown with it (e.g. 府中市（東京都）). If the same name appears twice inside one prefecture (北海道の泊村 ×2), the 郡 and a distinguishing fact are shown instead.
 
@@ -45,7 +65,7 @@ Keys: `esc` command line (themes, sounds, fonts…), `tab` restart, `shift+enter
 
 👤 in the header signs in (email + password, or Google); 🏆 opens the leaderboards. While signed in, each finished run is sent from the result screen (only your best per board is kept). There is a board per setting (category × mode × difficulty × count × scope) and an overall board (sum of your best points per board: correct answers × difficulty, easy 1 / hard 1.5 / hardcore 2, times accuracy, times a speed bonus of up to +50% at about 1 s per question). On each board, equal accuracy is ranked by time. Hardcore boards rank by streak.
 
-It runs on Firebase (free tier). Setup: create a project in the Firebase console; enable Email/Password and Google sign-in and add the site's domain to the authorized domains; create a Firestore database and paste `firestore.rules`; add a web app and copy `apiKey`, `authDomain`, `projectId` and `appId` into `src/firebase-config.ts` (these values are public by design). While `apiKey` is empty, login and leaderboards show a "not set up" note.
+It runs on Firebase (free tier). Setup: create a project in the Firebase console; enable Email/Password and Google sign-in and add the site's domain to the authorized domains; create a Firestore database and paste `firestore.rules` (paste it again whenever it changes); add a web app and copy `apiKey`, `authDomain`, `projectId` and `appId` into `src/firebase-config.ts` (these values are public by design). While `apiKey` is empty, login and leaderboards show a "not set up" note.
 
 ## Data (all pre-built in `public/data`)
 
@@ -58,6 +78,9 @@ It runs on Firebase (free tier). Setup: create a project in the Firebase console
 | `media.json` | Photo galleries for every place. Photos come from the article's media list in page order, filtered to real photos, and are hot-linked from upload.wikimedia.org at standard thumbnail widths |
 | `audio.json`, `public/audio/*` | **Not in this repository** (the clips are copyrighted dictionary and Forvo audio; the public site reads names with the browser's Japanese voice). Locally: Native pronunciations for 1,487 places (all 47 prefectures and 20 designated cities, 1,306 of 1,898 municipalities, 114 of 131 landmarks; the rest are listed in `missing-audio.md`). Sources in order: a local Yomitan-style audio server (NHK, JapanesePod101, Shinmeikai, Forvo), a backup audio API for gaps, then forvo.com. NHK / Shinmeikai clips must match the place's reading. Forvo clips (native speakers, no reading attached) are used for every place of that name, except where we know which reading a clip uses (`FORVO_SAYS` in the script, e.g. 池田町 = いけだちょう, so 長野県池田町 いけだまち keeps TTS). Clips are screened for cut-off starts or ends, and where Forvo has several speakers the cleanest take is used. Any place without one uses Japanese text-to-speech of its hiragana reading, so the reading is always correct |
 | `flags.json`, `public/flags/*` | Prefecture and municipal flags: Wikidata P41, matched by 全国地方公共団体コード |
+| `tts.json`, `public/tts/*` | Text-to-speech clips for the public site (1,960 places). The pitch accent is set only from a dictionary entry (NHK, 大辞泉). `scripts/tts-pitch.json` records the accent each clip was made with, so a re-run only remakes clips that are missing or whose accent changed |
+| `sites.json` | Official websites of prefectures and municipalities: Wikidata P856, matched by 全国地方公共団体コード |
+| `videos.json` | Suit Travel (スーツ 旅行) YouTube videos per prefecture: the channel's own search, scored by how clearly each title is about the prefecture (ride and hotel reviews and trips abroad rank low), embeddable videos only, up to three |
 
 To rebuild everything:
 
@@ -83,6 +106,12 @@ npm run data:audio -- check <workdir>
 npm run data:audio -- collect <workdir> --forvo <scandir>
 npm run data:audio -- check <workdir>
 npm run data:audio -- apply <workdir>
+# 7. TTS clips for the public site (accents from dictionaries; --dry only counts, --limit=N stops after N)
+AUDIO_BACKUP_URL=https://…/audio/list AUDIO_BACKUP_KEY=… npm run data:audio -- pitch <workdir>
+AUDIO_BACKUP_URL=https://…/audio/list AUDIO_BACKUP_KEY=… npm run data:audio -- tts <workdir>
+# 8. official websites + Suit Travel videos
+WIKI_CONTACT="you@example.com" npm run data:sites
+npm run data:videos
 ```
 
 `WIKI_CONTACT` (or `WIKIMEDIA_CONTACT`) goes into the User-Agent header for Wikimedia requests, which keeps you from getting rate-limited.

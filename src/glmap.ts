@@ -17,6 +17,10 @@ export interface GLGroup {
   ebo: WebGLBuffer;
   ctxTri: Range; regTri: Range; ctxLine: Range; regLine: Range; outLine: Range;
   feat: Map<string, Range>;
+  /** drawn moved: x·s + ox (map units; 沖縄 as an inset); set by the map view before each frame */
+  xf?: [number, number, number];
+  /** clip to this screen rect (CSS px: x0, y0, x1, y1) */
+  clip?: [number, number, number, number];
 }
 
 const VS = `#version 300 es
@@ -142,20 +146,49 @@ export class GLRenderer {
     groups: GLGroup[],
     specials: { group: GLGroup; id: string; color: RGBA }[],
     colors: { context: RGBA; land: RGBA; border: RGBA; outline: RGBA },
+    /** draw into this screen rect only (CSS px), over a `bg` fill, at the real positions (a lens) */
+    lens?: { rect: [number, number, number, number]; bg: RGBA },
   ): void {
     const gl = this.gl;
     const { k, x, y, dpr, w, h } = view;
     gl.viewport(0, 0, w, h);
-    gl.clearColor(0, 0, 0, 0);
+    if (lens) {
+      const [x0, y0, x1, y1] = lens.rect;
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(Math.floor(x0 * dpr), Math.floor(h - y1 * dpr), Math.ceil((x1 - x0) * dpr), Math.ceil((y1 - y0) * dpr));
+      gl.clearColor(lens.bg[0], lens.bg[1], lens.bg[2], 1);
+    } else gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(this.prog);
-    gl.uniform3f(this.uT, k * dpr, x * dpr, y * dpr);
     gl.uniform2f(this.uRes, w, h);
     gl.uniform2f(this.uOff, 0, 0);
     const draw = (mode: number, r: Range) => { if (r[1]) gl.drawElements(mode, r[1], gl.UNSIGNED_INT, r[0] * 4); };
+    // per group: the view transform, plus the group's own shift (if any)
+    let cur: GLGroup['xf'] | null = null;
+    let curClip: GLGroup['clip'] | null = null;
+    const use = (g: GLGroup) => {
+      gl.bindVertexArray(g.vao);
+      if (lens) {
+        if (cur === null) { cur = undefined; gl.uniform3f(this.uT, k * dpr, x * dpr, y * dpr); }
+        return;
+      }
+      if (g.xf !== cur) {
+        cur = g.xf;
+        const [ox, oy, s] = g.xf ?? [0, 0, 1];
+        gl.uniform3f(this.uT, k * s * dpr, (x + ox * k) * dpr, (y + oy * k) * dpr);
+      }
+      if (g.clip !== curClip) {
+        curClip = g.clip;
+        if (g.clip) {
+          const [x0, y0, x1, y1] = g.clip;
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(Math.floor(x0 * dpr), Math.floor(h - y1 * dpr), Math.ceil((x1 - x0) * dpr), Math.ceil((y1 - y0) * dpr));
+        } else gl.disable(gl.SCISSOR_TEST);
+      }
+    };
 
     for (const g of groups) {
-      gl.bindVertexArray(g.vao);
+      use(g);
       gl.uniform4fv(this.uColor, colors.context);
       draw(gl.TRIANGLES, g.ctxTri);
       gl.uniform4fv(this.uColor, colors.land);
@@ -164,7 +197,7 @@ export class GLRenderer {
     for (const s of specials) {
       const r = s.group.feat.get(s.id);
       if (!r) continue;
-      gl.bindVertexArray(s.group.vao);
+      use(s.group);
       gl.uniform4fv(this.uColor, s.color);
       draw(gl.TRIANGLES, r);
     }
@@ -173,13 +206,14 @@ export class GLRenderer {
     gl.uniform4fv(this.uColor, colors.border);
     for (const [ox, oy] of passes) {
       gl.uniform2f(this.uOff, ox, oy);
-      for (const g of groups) { gl.bindVertexArray(g.vao); draw(gl.LINES, g.ctxLine); draw(gl.LINES, g.regLine); }
+      for (const g of groups) { use(g); draw(gl.LINES, g.ctxLine); draw(gl.LINES, g.regLine); }
     }
     gl.uniform4fv(this.uColor, colors.outline);
     for (const [ox, oy] of [[0, 0], [0.9, 0], [0, 0.9]]) {
       gl.uniform2f(this.uOff, ox * dpr, oy * dpr);
-      for (const g of groups) { gl.bindVertexArray(g.vao); draw(gl.LINES, g.outLine); }
+      for (const g of groups) { use(g); draw(gl.LINES, g.outLine); }
     }
+    gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(null);
   }
 }

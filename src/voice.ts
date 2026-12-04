@@ -97,18 +97,26 @@ function play(src: string, kana: string): void {
   a.play().catch(() => tts(kana));
 }
 
+/** Synthesized voice when there is no recording: the bundled high-quality TTS clip (accent from a dictionary
+ *  where one lists the place), else the browser's own Japanese voice reading the kana. */
+function synth(key: string, kana: string): void {
+  const clip = db.tts[key];
+  if (clip && config.ttsFallback) play('tts/' + clip, kana);
+  else tts(kana);
+}
+
 /** Play the pronunciation of a place. `key` = prefecture / municipality code or "lm:<landmark id>".
- *  Order: bundled recording → your own audio server → TTS of the kana. */
+ *  Order: bundled recording → your own audio server → bundled TTS clip → browser TTS of the kana. */
 export function speak(key: string, kana: string): void {
   stopVoice();
   const t = ++ticket;
   if (config.voiceVolume <= 0) return;
   const file = db.audio[key];
   if (file) return play('audio/' + file, kana);
-  if (!config.audioSource.trim()) { tts(kana); return; }
+  if (!config.audioSource.trim()) { synth(key, kana); return; }
   void fromSource(key, kana).then((url) => {
     if (t !== ticket) return; // another place was played meanwhile
     if (url) play(url, kana);
-    else tts(kana);
+    else synth(key, kana);
   });
 }

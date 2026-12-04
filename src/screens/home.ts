@@ -4,6 +4,7 @@ import { config, setConfig, getBests, type Category } from '../config';
 import { db } from '../data';
 import { playClick } from '../sound';
 import { openPrefPicker } from '../prefpicker';
+import { homeBackground } from '../homebg';
 import type { GameSettings } from '../game';
 import { listItems, kindOf, isLearned } from '../learn';
 import { memoKeys } from '../memo';
@@ -169,9 +170,11 @@ export function homeScreen(): Screen {
   });
 
   render();
+  const bg = homeBackground(el);
   return {
     el,
     name: 'home',
+    destroy() { bg.destroy(); },
     onKey(e) {
       if (e.key === 'Enter') { start(); return true; }
       const n = ['1', '2', '3'].indexOf(e.key);
