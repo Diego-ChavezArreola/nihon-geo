@@ -9,6 +9,16 @@
 //   node scripts/fetch-audio.mjs check <work>
 //   node scripts/fetch-audio.mjs apply <work>              write public/audio/* + public/data/audio.json
 //
+// Text-to-speech for the public site (the recordings above are copyrighted and stay on this machine):
+//   node scripts/fetch-audio.mjs pitch <work> [--all]      pitch accents from dictionaries → <work>/pitch.json
+//   node scripts/fetch-audio.mjs tts <work>                one TTS clip per place → public/tts/* + public/data/tts.json
+// The accent comes only from a dictionary entry for the place's full name and reading (NHK16 → Daijisen →
+// Shinmeikai → the TTS server's own pitch DB). Labels already in <work>/candidates.json are used first; the list
+// API is asked for prefectures, designated cities and landmarks (every place with --all; answers are cached in
+// <work>/lists.json, so a re-run never asks twice). Places no dictionary lists are read with the TTS default
+// accent, never a guessed one. scripts/tts-pitch.json records the accent each clip was made with, so `tts`
+// only calls the server for places that have no clip yet or whose accent changed.
+//
 // env: AUDIO_LOCAL_URL  (default http://127.0.0.1:5050/)
 //      AUDIO_BACKUP_URL (list endpoint, e.g. https://…/audio/list) and AUDIO_BACKUP_KEY – never stored in files
 //
@@ -30,8 +40,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [cmd, work, ...flags] = process.argv.slice(2);
-if (!cmd || (!work && cmd !== 'tts')) {
-  console.log('usage: node scripts/fetch-audio.mjs <collect|check|apply> <work dir> [--backup]');
+if (!cmd || !work) {
+  console.log('usage: node scripts/fetch-audio.mjs <collect|check|apply|pitch|tts> <work dir> [--backup]');
   process.exit(1);
 }
 const LOCAL = process.env.AUDIO_LOCAL_URL || 'http://127.0.0.1:5050/';
@@ -366,45 +376,149 @@ function apply() {
   console.log(`without a recording (browser TTS reads the kana): ${miss.length} — prefs ${miss.filter((e) => e.key.length === 2).length}, landmarks ${miss.filter((e) => e.key.startsWith('lm:')).length}`);
 }
 
-/** Local-only fill: TTS clips from the backup API for every place still without a recording (needs AUDIO_BACKUP_KEY). */
-async function ttsFill() {
+// ---------------------------------------------------------------- pitch accent (dictionaries only) + TTS
+const kata = (s) => s.replace(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+const SMALL = 'ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ';
+/** Morae of a kana string (small kana belong to the mora before them). */
+function moraeOf(s) {
+  const out = [];
+  for (const c of s) {
+    if (SMALL.includes(c) && out.length) out[out.length - 1] += c;
+    else out.push(c);
+  }
+  return out;
+}
+/** The TTS server's pitch notation: katakana with ' after the accented mora (none = heiban). */
+const pitchParam = (reading, n) => moraeOf(kata(reading)).map((m, i) => (i + 1 === n ? m + "'" : m)).join('');
+const PITCH_RANK = { nhk: 0, daijisen: 1, smk: 2, db: 3 };
+
+/** A dictionary accent from one audio-source label, if the label is for this exact reading. */
+function accentOf(label, reading) {
+  if (/\((Only Reading|Only Expression)\)/.test(label)) return null; // matched by reading or by spelling alone: maybe another word
+  const d = label.match(/^(nhk16|daijisen|shinmeikai8|smk8)[:\s]\s*(\S+)\s*\[(\d+)\]/i);
+  if (d) {
+    const kind = /^nhk/i.test(d[1]) ? 'nhk' : /^daijisen/i.test(d[1]) ? 'daijisen' : 'smk';
+    if (norm(d[2]) !== norm(reading)) return null;
+    return { n: Number(d[3]), src: kind, label: `${d[1].toLowerCase()} ${d[2]} [${d[3]}]` };
+  }
+  const t = label.match(/^TTS \((\S+) Pitch DB\)/);
+  if (t) {
+    const marked = t[1];
+    if (norm(marked.replace(/'/g, '')) !== norm(reading)) return null;
+    const i = marked.indexOf("'");
+    // the server's own notation is passed as it is (compounds can carry more than one accent)
+    return { n: i < 0 ? 0 : moraeOf(marked.slice(0, i)).length, p: marked, src: 'db', label: `tts-db ${marked}` };
+  }
+  return null;
+}
+const bestAccent = (labels, reading) => labels.map((l) => accentOf(l, reading)).filter(Boolean).sort((a, b) => PITCH_RANK[a.src] - PITCH_RANK[b.src])[0] ?? null;
+
+async function pitch() {
+  const list = entries();
+  const cands = readJson(CANDS, {});
+  const LISTS = path.join(work, 'lists.json');
+  const lists = readJson(LISTS, {}); // key → audio-source labels from the list API (names only: no URLs, no key)
+  const all = flags.includes('--all');
+  const meta = readJson(path.join(ROOT, 'public/data/meta.json'));
+  const designated = new Set(meta.designatedCities.map((d) => d.code));
+  const ask = list.filter((e) => !(e.key in lists) && (all || e.key.length === 2 || e.key.startsWith('lm:') || designated.has(e.key)));
+  if (ask.length) {
+    if (!BACKUP_KEY) throw new Error('set AUDIO_BACKUP_KEY (and AUDIO_BACKUP_URL)');
+    const base = BACKUP || 'https://audiov2.animecards.site/audio/list';
+    let failed = 0;
+    await pool(ask, 2, async (e) => {
+      const [term, reading] = e.terms[0];
+      const u = new URL(base);
+      u.searchParams.set('term', term);
+      u.searchParams.set('reading', reading);
+      u.searchParams.set('apiKey', BACKUP_KEY);
+      try { lists[e.key] = ((await getJson(u)).audioSources ?? []).map((s) => s.name); } catch { failed++; }
+      await sleep(150);
+    });
+    fs.writeFileSync(LISTS, JSON.stringify(lists));
+    console.log(`list API: ${ask.length} asked, ${failed} failed`);
+  }
+  const out = {};
+  const by = {};
+  for (const e of list) {
+    const [, reading] = e.terms[0];
+    // recordings' labels were looked up per name: only those for the full name count (not a ward's short name)
+    const local = (cands[e.key] ?? []).filter((c) => c.term === e.terms[0][0]).map((c) => c.label);
+    const a = bestAccent([...local, ...(lists[e.key] ?? [])], reading);
+    if (!a) continue;
+    out[e.key] = a;
+    by[a.src] = (by[a.src] ?? 0) + 1;
+  }
+  fs.writeFileSync(path.join(work, 'pitch.json'), JSON.stringify(out, null, 1));
+  console.log(`accents from dictionaries: ${Object.keys(out).length}/${list.length}`, by);
+}
+
+/** One TTS clip per place for the public site: dictionary accent when known, otherwise the TTS default. */
+async function tts() {
   if (!BACKUP_KEY) throw new Error('set AUDIO_BACKUP_KEY');
-  const OUT = path.join(ROOT, 'public/audio');
-  const audioFile = path.join(ROOT, 'public/data/audio.json');
-  const audio = readJson(audioFile, {});
-  const todo = entries().filter((e) => !audio[e.key]);
+  const OUT = path.join(ROOT, 'public/tts');
+  fs.mkdirSync(OUT, { recursive: true });
+  const indexFile = path.join(ROOT, 'public/data/tts.json');
+  const stateFile = path.join(ROOT, 'scripts/tts-pitch.json');
+  const index = readJson(indexFile, {});
+  const state = readJson(stateFile, {}); // key → { p: pitch param ('' = default), src }
+  const accents = readJson(path.join(work, 'pitch.json'), {});
+  const list = entries();
+  const want = (e) => { const a = accents[e.key]; return !a ? '' : a.p ?? pitchParam(e.terms[0][1], a.n); };
+  const todo = list.filter((e) => !index[e.key] || !fs.existsSync(path.join(OUT, index[e.key])) || state[e.key]?.p !== want(e));
+  console.log(`${todo.length} clips to make (${list.length - todo.length} up to date)`);
+  if (flags.includes('--dry')) return;
+  const limit = Number(flags.find((f) => f.startsWith('--limit='))?.slice(8)) || Infinity;
+  if (todo.length > limit) todo.length = limit;
   const base = (BACKUP || 'https://audiov2.animecards.site/audio/list').replace(/\/list.*$/, '/tts');
-  let ok = 0, failed = 0;
+  let ok = 0, failed = 0, stop = '';
+  const flush = () => {
+    fs.writeFileSync(indexFile, JSON.stringify(index));
+    fs.writeFileSync(stateFile, JSON.stringify(Object.fromEntries(Object.entries(state).sort()), null, 0).replace(/},"/g, '},\n"'));
+  };
   await pool(todo, 2, async (e) => {
+    if (stop) return;
     const [term, reading] = e.terms[0];
+    const p = want(e);
     const u = new URL(base);
     u.searchParams.set('term', term);
     u.searchParams.set('reading', reading);
-    u.searchParams.set('pitch', '');
+    u.searchParams.set('pitch', p);
     u.searchParams.set('apiKey', BACKUP_KEY);
     for (let i = 0; i < 4; i++) {
       try {
         const r = await fetch(u);
         if (r.status === 429) { await sleep(4000 * (i + 1)); continue; }
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (!r.ok) {
+          const msg = (await r.text().catch(() => '')).slice(0, 200);
+          // out of quota: stop at once instead of retrying (every retry would be refused too)
+          if (/limit|quota|key not found/i.test(msg)) { stop = msg; return; }
+          throw new Error(`HTTP ${r.status} ${msg}`);
+        }
         const buf = Buffer.from(await r.arrayBuffer());
         if (buf.length < 500) throw new Error('too small');
         const head = buf.subarray(0, 4).toString('latin1');
         const ext = head === 'OggS' ? 'ogg' : head === 'RIFF' ? 'wav' : 'mp3';
         const name = e.key.replace(':', '-') + '.' + ext;
         fs.writeFileSync(path.join(OUT, name), buf);
-        audio[e.key] = name;
-        ok++;
+        index[e.key] = name;
+        state[e.key] = p ? { p, src: accents[e.key].label } : { p: '' };
+        if (++ok % 50 === 0) flush();
         break;
-      } catch { if (i === 3) failed++; else await sleep(1000); }
+      } catch (err) {
+        if (i < 3) { await sleep(1000 * (i + 1)); continue; }
+        if (++failed <= 8) console.warn(`  ${e.key} ${term}（${reading}）${p ? ' pitch ' + p : ''}: ${err.message}`);
+      }
     }
     await sleep(150);
   });
-  fs.writeFileSync(audioFile, JSON.stringify(audio));
-  console.log(`tts: ${ok} saved, ${failed} failed, ${Object.keys(audio).length} places with audio`);
+  flush();
+  if (stop) console.warn(`stopped: the TTS server said ${stop}`);
+  console.log(`tts: ${ok} made, ${failed} failed, ${Object.keys(index).length}/${list.length} places have a clip`);
 }
 
-if (cmd === 'tts') await ttsFill();
+if (cmd === 'pitch') await pitch();
+else if (cmd === 'tts') await tts();
 else if (cmd === 'collect') await collect();
 else if (cmd === 'check') check();
 else if (cmd === 'apply') apply();
