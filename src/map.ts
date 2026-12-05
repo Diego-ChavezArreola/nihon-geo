@@ -74,10 +74,8 @@ function cameraPath(a: View, b: View): { kind: PathKind; at: (t: number) => View
   return { kind: 'fly', ms: Math.max(550, Math.min(1200, iz.duration * 0.75)), at: (t) => iz(t) as View };
 }
 const easeInOutSine = (t: number) => (1 - Math.cos(Math.PI * t)) / 2;
-const smoothstep = (e0: number, e1: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-};
+/** The 沖縄 inset leaves its frame below this share of the fitted zoom and comes back above the second one. */
+const INSET_OUT = 0.6, INSET_IN = 0.72, INSET_MS = 450;
 export type VisualState = 'correct' | 'wrong' | 'selected' | 'revealed';
 /** coarse ≈ 800 m (whole-country views), base ≈ 100 m, detail ≈ 15 m (per prefecture, zoomed in) */
 type Level = 'coarse' | 'base' | 'detail';
@@ -704,8 +702,8 @@ export class MapView {
       .interpolate(((a: View, b: View) => cameraPath(a, b).at) as never)
       // the hover tooltip sits in screen space: hide it as soon as the map moves, or it drifts off its place
       .on('start', (e) => { this.moving = true; this.root.classList.add('moving'); this.tooltip.classList.remove('show'); if (e.sourceEvent) this.onUserMove?.(); })
-      .on('zoom', (e) => this.onZoom(e.transform))
-      .on('end', () => { this.moving = false; this.root.classList.remove('moving'); this.scheduleLOD(); });
+      .on('zoom', (e) => this.onZoom(e.transform, !!e.sourceEvent))
+      .on('end', () => { this.moving = false; this.root.classList.remove('moving'); this.settleInset(this.t.k); this.scheduleLOD(); });
     this.sel.call(this.zoom).on('dblclick.zoom', null);
 
     const clickAt = (x: number, y: number, ev: MouseEvent, skip?: string) => {
@@ -759,14 +757,46 @@ export class MapView {
   get isLocked(): boolean { return this.locked; }
 
   // ------------------------------------------------ inset (沖縄 next to the mainland)
-  /** How far the inset has moved in: 1 at the fitted view and closer, 0 when zoomed well out. */
-  private insetF(k = this.t.k): number {
-    if (!this.insetPref) return 0;
+  // The inset is either in its frame or back home, never parked halfway at some zoom: crossing the threshold
+  // (with a little hysteresis, so it doesn't flicker on the edge) slides it over in a short animation of its own.
+  private insetAnim = { from: 1, to: 1 as 0 | 1, t0: 0, ms: 0 };
+  private insetTimer = 0;
+  /** Where the inset belongs at zoom k: 1 = in its frame, 0 = home. */
+  private insetTarget(k: number): 0 | 1 {
     const home = this.homeK || this.k0 * 1.1;
-    return smoothstep(home * 0.62, home * 0.9, k);
+    return k >= home * (this.insetAnim.to ? INSET_OUT : INSET_IN) ? 1 : 0;
   }
-  /** Current placement of a prefecture: the inset glides (and grows) in between zoomed-out and the fitted view. */
-  private xfOf(pref: string | undefined, k = this.t.k): XF {
+  /** How far the inset is in: right now (mid-slide included), or where it settles at zoom k. */
+  private insetF(k?: number): number {
+    if (!this.insetPref) return 0;
+    if (k !== undefined) return this.insetTarget(k);
+    const a = this.insetAnim;
+    const p = a.ms ? Math.min(1, (performance.now() - a.t0) / a.ms) : 1;
+    return a.from + (a.to - a.from) * easeInOutSine(p);
+  }
+  private insetSliding(): boolean {
+    const a = this.insetAnim;
+    return !!this.insetPref && a.ms > 0 && performance.now() - a.t0 < a.ms;
+  }
+  /** Send the inset to where it belongs at zoom k (a slide when that changes). */
+  private settleInset(k: number): void {
+    if (!this.insetPref) return;
+    const to = this.insetTarget(k);
+    if (to === this.insetAnim.to) return;
+    const still = !config.smoothZoom || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.insetAnim = { from: this.insetF(), to, t0: performance.now(), ms: still ? 0 : INSET_MS };
+    this.hovered = null;
+    clearTimeout(this.insetTimer);
+    // once it has landed: labels, names and detail for where it is now
+    this.insetTimer = window.setTimeout(() => {
+      for (const l of this.labels) this.placeLabel(l);
+      this.scheduleLOD();
+      this.invalidate();
+    }, this.insetAnim.ms + 20);
+    this.invalidate();
+  }
+  /** Current placement of a prefecture (or where it settles at zoom k): the inset is moved and magnified. */
+  private xfOf(pref: string | undefined, k?: number): XF {
     if (!pref || pref !== this.insetPref) return NO_XF;
     const f = this.insetF(k);
     if (!f) return NO_XF;
@@ -839,6 +869,7 @@ export class MapView {
     this.insetPref = pref;
     this.insetSrc = src;
     this.insetXF = [x - src[0][0] * s, y - src[0][1] * s, s];
+    this.insetAnim = { from: 1, to: 1, t0: 0, ms: 0 };
   }
 
   // ------------------------------------------------ clickable sea around island groups
@@ -937,6 +968,8 @@ export class MapView {
     const { H } = geo();
     this.k0 = Math.min(w / W, h / H);
     this.zoom.scaleExtent([this.k0 * 0.5, this.k0 * 900]).translateExtent([[-W * 0.6, -H * 0.6], [W * 1.6, H * 1.6]]);
+    // the fitted zoom the inset is tuned to belongs to this window size
+    if (this.homeK) { this.homeK = this.fitTransform(this.allBounds(), 30).k; this.settleInset(this.t.k); }
     if (!this.sized) { this.sized = true; this.resolveReady(); }
     this.invalidate();
   }
@@ -1086,6 +1119,12 @@ export class MapView {
   invalidate(): void {
     if (!this.frame) this.frame = requestAnimationFrame((now) => this.draw(now));
   }
+  /** While the inset slides: keep its DOM labels on it, and ask for the next frame. */
+  private slideFrame(): boolean {
+    if (!this.insetSliding()) return false;
+    for (const l of this.labels) this.placeLabel(l);
+    return true;
+  }
 
   /** Resting colour of a region: its learning-aid tint, a search highlight, or plain land. While something is
    *  highlighted, the highlighted places keep their own colour at full strength (the theme colour when they have
@@ -1157,7 +1196,7 @@ export class MapView {
     const inView = (b: Bounds) => !(b[1][0] < vx0 || b[0][0] > vx1 || b[1][1] < vy0 || b[0][1] > vy1);
     const px = 1 / k;
     const gs = geo();
-    let busy = false;
+    let busy = this.slideFrame();
     const visible: Group[] = [];
     for (const g of this.groups.values()) if (inView(this.shifted(g.bounds, this.xfOf(g.pref)))) visible.push(g);
     const pathOf = (def: RegionDef) => gs.path2d(def, this.groups.get(def.pref)?.level ?? 'base') ?? gs.path2d(def, 'base');
@@ -1237,7 +1276,7 @@ export class MapView {
     const p = this.pal;
     const vx0 = -x / k, vy0 = -y / k, vx1 = (this.cw - x) / k, vy1 = (this.ch - y) / k;
     const inView = (b: Bounds) => !(b[1][0] < vx0 || b[0][0] > vx1 || b[1][1] < vy0 || b[0][1] > vy1);
-    let busy = false;
+    let busy = this.slideFrame();
     const visible: GLGroup[] = [];
     const clip = this.insetClip();
     for (const g of this.groups.values()) {
@@ -1452,13 +1491,13 @@ export class MapView {
   }
 
   // ------------------------------------------------ zoom / view
-  private onZoom(t: ZoomTransform): void {
-    const insetMoved = this.insetPref && this.insetF(t.k) !== this.insetF(this.t.k);
+  /** `user`: a wheel / drag / pinch step (camera moves started in code settle the inset where they're headed). */
+  private onZoom(t: ZoomTransform, user = false): void {
     this.t = t;
+    if (user) this.settleInset(t.k);
     for (const l of this.labels) this.placeLabel(l);
     // names are drawn with the map every frame; which ones are shown is refreshed several times a second
     if (this.showNames && this.moving && performance.now() - this.namesAt > 90) this.renderNames();
-    if (insetMoved) this.hovered = null;
     this.invalidate();
   }
 
@@ -1469,6 +1508,7 @@ export class MapView {
 
   /** Animate to `t`. Longer moves get a duration that fits the distance (see cameraPath); short UI nudges keep theirs. */
   private apply(t: ZoomTransform, duration: number): void {
+    this.settleInset(t.k);
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (duration > 0 && config.smoothZoom && !reduce) {
       const ms = duration >= 300 ? cameraPath(this.viewOf(this.t), this.viewOf(t)).ms : duration;
@@ -1642,6 +1682,8 @@ export class MapView {
   }
 
   zoomBy(f: number): void {
+    const [lo, hi] = this.zoom.scaleExtent();
+    this.settleInset(Math.max(lo, Math.min(hi, this.t.k * f)));
     if (config.smoothZoom) this.sel.transition().duration(220).call(this.zoom.scaleBy, f);
     else this.sel.call(this.zoom.scaleBy, f);
   }

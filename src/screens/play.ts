@@ -456,10 +456,13 @@ export function playScreen(arg: unknown): Screen {
   }
 
   // ---------------------------------------------------------- events
-  // the question follows the mouse; where it sits is a setting (default: just right of the pointer, centred)
+  // the question follows the mouse; where it sits is a setting (default: just right of the pointer, centred).
+  // pointermove, not mousemove: while the map is dragged d3-zoom swallows mousemove, and the name would stay
+  // behind where the drag began. (Touch has no pointer to follow.)
   const cursorQ = el.querySelector('.cursor-q') as HTMLElement | null;
   if (cursorQ) {
-    el.addEventListener('mousemove', (e) => {
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
       const r = el.getBoundingClientRect();
       cursorQ.style.transform = cursorTransform(e.clientX - r.left, e.clientY - r.top);
       cursorQ.classList.toggle('show', state === 'playing' && config.cursorLabel !== 'off' && !!(e.target as HTMLElement).closest('.map-wrap'));
