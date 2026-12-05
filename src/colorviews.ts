@@ -9,11 +9,17 @@ import { statsNow } from './layers';
 export interface LegendEntry { key: string; label: string; sub?: string; color: string; ids: string[] }
 export interface ColorResult { tints: Map<string, string>; legend: LegendEntry[] }
 
-export const COLOR_VIEWS: [ColorView, string][] = [['none', 'なし'], ['suffix', '読み方（し・まち・ちょう…）'], ['type', '種別'], ['region', '地方'], ['konbini', 'コンビニ（県で一番多いチェーン）'], ['popchange', '人口の増減（2020→2025年）'], ['paint', '自分で塗る']];
+export const COLOR_VIEWS: [ColorView, string][] = [
+  ['none', 'なし'], ['suffix', '読み方（し・まち・ちょう…）'], ['type', '種別'], ['region', '地方'],
+  ['gyo', '読みの頭文字（あ行・か行…）'], ['nchars', '名前の文字数'], ['kanji', '名前の漢字（山・川・田…）'], ['samename', '同じ名前（ほかにもある？）'],
+  ['pop', '人口（2025年）'], ['density', '人口密度'], ['popchange', '人口の増減（2020→2025年）'], ['konbini', 'コンビニ（県で一番多いチェーン）'],
+  ['paint', '自分で塗る'],
+];
+/** Views coloured from the census / konbini numbers (layers/stats.json, loaded on first use). */
+export const STAT_VIEWS: ColorView[] = ['pop', 'density', 'popchange', 'konbini'];
 
-// Colours come from the theme (themeTones): one soft hue per family ([family, shade]), the first being the theme's
-// own colour, and two readings of one kanji (まち・ちょう, むら・そん) share a hue in two shades — four gentle hues,
-// never a rainbow. The two commonest kinds (市, 町) sit next to each other on the colour wheel, never opposite.
+// Colours come from the theme's palette (themeTones): one hue per family ([family, shade]), the first being the
+// theme's own colour, and two readings of one kanji (まち・ちょう, むら・そん) share a hue in its two shades.
 type Tone = [number, 0 | 1];
 const SUFFIX: { key: string; label: string; sub: string; t: Tone }[] = [
   { key: 'し', label: '市（し）', sub: '市', t: [0, 0] },
@@ -99,6 +105,54 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
       const top = n.indexOf(Math.max(...n));
       put(id, legend[top]);
     }
+  } else if (view === 'pop' || view === 'density') {
+    const st = statsNow();
+    if (!st) return { tints, legend };
+    const classes = (view === 'pop' ? POP_SIZE : DENSITY)[muniLayer ? 'muni' : 'pref'];
+    const cs = seqColors(classes.length);
+    classes.forEach(([, label], i) => entry('c' + i, label, cs[i]));
+    for (const id of ids) {
+      const p = st.census.pop[id];
+      const v = p && (view === 'pop' ? p[0] : p[2]);
+      if (!v || !(v > 0)) continue;
+      put(id, legend[classes.findIndex(([below]) => v < below)]);
+    }
+  } else if (view === 'gyo') {
+    const pal = themePalette(GYO.length);
+    GYO.forEach(([k], i) => entry(k, k + '行', pal[i]));
+    for (const id of ids) {
+      const c = placeById(id)?.baseKana[0];
+      const i = c ? GYO.findIndex(([, s]) => s.includes(c)) : -1;
+      if (i >= 0) put(id, legend[i]);
+    }
+  } else if (view === 'nchars') {
+    const tone = themeTones(4);
+    const labels = ['1文字', '2文字', '3文字', '4文字以上'];
+    labels.forEach((l, i) => entry('n' + i, l, tone([i, 0])));
+    for (const id of ids) {
+      const b = placeById(id)?.base;
+      if (b) put(id, legend[Math.min([...b].length, 4) - 1]);
+    }
+  } else if (view === 'kanji') {
+    const pal = themePalette(KANJI.length);
+    KANJI.forEach(([k, label], i) => entry(k, label, pal[i]));
+    for (const id of ids) {
+      const b = placeById(id)?.base ?? '';
+      for (const ch of b) {
+        const i = KANJI.findIndex(([, , set]) => set.includes(ch));
+        if (i >= 0) { put(id, legend[i]); break; }
+      }
+    }
+  } else if (view === 'samename') {
+    const tone = themeTones(3);
+    entry('same', '同じ漢字の名前がほかにもある', tone([0, 0]));
+    entry('read', '同じ読みの名前がある（漢字はちがう）', tone([1, 0]));
+    entry('only', 'ほかにない名前', mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.3));
+    for (const id of ids) {
+      const p = placeById(id);
+      if (!p) continue;
+      put(id, legend[otherSameName(p).length ? 0 : otherSameReading(p).length ? 1 : 2]);
+    }
   } else if (view === 'popchange') {
     const st = statsNow();
     if (!st) return { tints, legend };
@@ -114,6 +168,42 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
   return { tints, legend: legend.filter((e) => e.ids.length || (muniLayer && (view === 'suffix' || view === 'type'))) };
 }
 
+// ---------------------------------------------------------------- census: population and density (2025)
+/** [upper bound, label] per class, smallest first; prefectures and municipalities on their own scales. */
+type Classes = [number, string][];
+const POP_SIZE: { pref: Classes; muni: Classes } = {
+  pref: [[1e6, '100万人未満'], [1.5e6, '100万〜150万人'], [2.5e6, '150万〜250万人'], [5e6, '250万〜500万人'], [Infinity, '500万人以上']],
+  muni: [[5e3, '5千人未満'], [2e4, '5千〜2万人'], [5e4, '2万〜5万人'], [2e5, '5万〜20万人'], [1e6, '20万〜100万人'], [Infinity, '100万人以上']],
+};
+const DENSITY: { pref: Classes; muni: Classes } = {
+  pref: [[100, '100人/km² 未満'], [200, '100〜200人/km²'], [400, '200〜400人/km²'], [1000, '400〜1,000人/km²'], [Infinity, '1,000人/km² 以上']],
+  muni: [[25, '25人/km² 未満'], [100, '25〜100人/km²'], [400, '100〜400人/km²'], [1500, '400〜1,500人/km²'], [5000, '1,500〜5,000人/km²'], [Infinity, '5,000人/km² 以上']],
+};
+/** Sequential: from just off the plain land to the theme's own colour — or, when that is too close to the land
+ *  (a theme whose land and accent share a hue), whichever of its colours stands furthest from it. */
+function seqColors(n: number): string[] {
+  const land = mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58);
+  const L = oklab(land);
+  const far = (h: string) => { const q = oklab(h); return Math.hypot(q[0] - L[0], q[1] - L[1], q[2] - L[2]); };
+  const own = [themeVar('--main-color'), slotColor(mainSlot())].sort((a, b) => far(b) - far(a))[0];
+  const c = far(own) > 0.22 ? own : [own, themeVar('--text-color'), ...SLOTS.map((s) => slotColor(s))].sort((a, b) => far(b) - far(a))[0];
+  return Array.from({ length: n }, (_, i) => mixHex(c, land, 0.24 + 0.76 * (i / (n - 1)) ** 0.9));
+}
+
+// ---------------------------------------------------------------- names
+const GYO: [string, string][] = [
+  ['あ', 'あいうえおぁぃぅぇぉゔ'], ['か', 'かきくけこがぎぐげご'], ['さ', 'さしすせそざじずぜぞ'], ['た', 'たちつてとだぢづでど'],
+  ['な', 'なにぬねの'], ['は', 'はひふへほばびぶべぼぱぴぷぺぽ'], ['ま', 'まみむめも'], ['や', 'やゆよゃゅょ'], ['ら', 'らりるれろ'], ['わ', 'わをん'],
+];
+/** Nature kanji in place names: the first one in the name wins (山田 → 山). */
+const KANJI: [string, string, string][] = [
+  ['山', '山', '山'], ['川', '川・河', '川河'], ['田', '田', '田'], ['島', '島', '島嶋'], ['野', '野', '野'],
+  ['原', '原', '原'], ['沢', '沢', '沢澤'], ['井', '井', '井'], ['木', '木・林・森', '木林森'], ['岡', '岡', '岡'],
+];
+/** Other places written / read like this one (by base name, so 府中市 and 府中町 match). */
+export function otherSameName(p: Place): Place[] { return sameName(p.base).filter((q) => q.id !== p.id); }
+export function otherSameReading(p: Place): Place[] { return sameReading(p.baseKana).filter((q) => q.id !== p.id); }
+
 // ---------------------------------------------------------------- census: population change 2020 → 2025
 const POP_CLASSES = [
   { key: 'm10', label: '−10% 以上減', below: -10 },
@@ -128,120 +218,94 @@ export function popChange(id: string): number | null {
   const p = statsNow()?.census.pop[id];
   return p && p[0] > 0 && p[1] > 0 ? ((p[0] - p[1]) / p[1]) * 100 : null;
 }
-/** Diverging: decline in the theme's error hue (deeper = more), growth in its main hue. */
+/** Diverging: decline in the theme's red (deeper = more), growth in its main colour's hue (blue when that is a red). */
 function changeColors(): string[] {
-  const { dark, L } = themeBase();
-  const hueOf = (v: string) => { const [, a, b] = oklab(themeVar(v)); return Math.hypot(a, b) < 0.04 ? null : Math.atan2(b, a); };
-  const down = hueOf('--error-color') ?? 0.5;
-  let up = hueOf('--main-color') ?? down + Math.PI;
-  if (angle(up, down) < 1.2) up = down + Math.PI * 0.8;
-  // the mildest classes sit near the plain land; the strongest are bright on dark themes, deep on light ones
-  const at = (hue: number, t: number) => shown(dark ? L - 0.05 + 0.24 * t : L + 0.04 - 0.3 * t, 0.012 + 0.15 * t, hue);
+  const land = mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58);
+  const down = slotColor('red');
+  const m = mainSlot();
+  const up = slotColor(m === 'red' || m === 'orange' || m === 'pink' ? 'blue' : m);
+  // the mildest classes sit near the plain land, the strongest are the palette colour itself
+  const at = (c: string, t: number) => mixHex(c, land, 0.18 + 0.82 * t);
   return [at(down, 1), at(down, 0.62), at(down, 0.32), at(down, 0.08), at(up, 0.3), at(up, 0.85)];
 }
 
 // ---------------------------------------------------------------- theme colours
+// Every theme has a full palette (theme.ts → --pal-red … --pal-pink, each with a second shade --pal-*-2): its
+// published one, or one grown from its own colours. The map uses those colours as they are — no muted wheel.
 type Lab = [number, number, number];
+const SLOTS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'] as const;
+type Slot = (typeof SLOTS)[number];
 const toLin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const toSrgb = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
-function oklab(hex: string): Lab {
+const rgbOf = (hex: string): [number, number, number] => {
   let h = hex.trim().replace('#', '');
   if (h.length === 3) h = h.split('').map((x) => x + x).join('');
   const n = parseInt(h.slice(0, 6), 16) || 0;
-  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => toLin(v / 255));
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+function oklab(hex: string): Lab {
+  const [r, g, b] = rgbOf(hex).map((v) => toLin(v / 255));
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
   return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
 }
-/** sRGB of an OKLCH colour, or null when it is outside the screen's gamut. */
-function rgbOf(L: number, C: number, hue: number): [number, number, number] | null {
-  const a = C * Math.cos(hue), b = C * Math.sin(hue);
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
-  if (rgb.some((v) => v < -0.0005 || v > 1.0005)) return null;
-  return rgb.map((v) => Math.round(Math.max(0, Math.min(1, toSrgb(v))) * 255)) as [number, number, number];
-}
-const hexOf = (c: [number, number, number]) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+const hexOf = (c: number[]) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+/** `a` at weight t, `b` at 1 − t. */
+const mixHex = (a: string, b: string, t: number) => { const x = rgbOf(a), y = rgbOf(b); return hexOf(x.map((v, i) => v * t + y[i] * (1 - t))); };
 const themeVar = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888888';
-/** Lightness and softness of the fills for the current theme: deep and rich on dark themes (a step above the land,
- *  dark enough that the light names on them read), pale on light ones (under dark names) — calm enough to fill a
- *  whole map, distinct enough to tell apart, and none louder than another. */
-function themeBase() {
-  const [, ma, mb] = oklab(themeVar('--main-color'));
-  const bgL = oklab(themeVar('--bg-color'))[0];
-  const landL = oklab(themeVar('--sub-color'))[0] * 0.58 + oklab(themeVar('--sub-alt-color'))[0] * 0.42; // the map's land
-  const dark = bgL < 0.6;
-  const mC = Math.hypot(ma, mb);
-  const L = dark ? Math.max(0.44, Math.min(0.52, landL + 0.07)) : Math.max(0.76, Math.min(0.86, landL + 0.07));
-  const C0 = Math.max(0.065, Math.min(dark ? 0.085 : 0.08, mC * 0.65));
-  return { dark, L, C0 };
-}
-const TAU = Math.PI * 2;
-const angle = (a: number, b: number) => { const d = Math.abs(a - b) % TAU; return d > Math.PI ? TAU - d : d; };
-/** `n` hues for the current theme. A monkeytype theme has only a few colours of its own (main, caret, error), so
- *  those come first: the main colour's hue starts the wheel, the others replace the evenly spaced hue nearest to
- *  them, and only the gaps are filled with hues in between. */
-function themeHues(n: number): number[] {
-  const hueOf = (v: string, min = 0.05) => { const [, a, b] = oklab(themeVar(v)); return Math.hypot(a, b) < min ? null : Math.atan2(b, a); };
-  // a grey main colour has no hue: the caret's, else the tint of the background, else blue
-  const h0 = hueOf('--main-color') ?? hueOf('--caret-color') ?? hueOf('--bg-color', 0.02) ?? hueOf('--sub-alt-color', 0.02) ?? 4.3;
-  const out = Array.from({ length: n }, (_, i) => h0 + (i * TAU) / n);
-  const taken = new Set([0]);
-  for (const v of ['--error-color', '--caret-color']) {
-    const h = hueOf(v);
-    if (h === null || angle(h, h0) < 0.6) continue;
-    let best = -1;
-    for (let i = 1; i < n; i++) if (!taken.has(i) && (best < 0 || angle(out[i], h) < angle(out[best], h))) best = i;
-    if (best > 0 && angle(out[best], h) < Math.PI / n + 0.2) { out[best] = h; taken.add(best); }
+const slotColor = (s: Slot, shade: 0 | 1 = 0) => themeVar(`--pal-${s}${shade ? '-2' : ''}`);
+/** The palette hue the theme's main colour belongs to (its caret's or sub colour's when the main colour is grey). */
+function mainSlot(): Slot {
+  for (const v of ['--main-color', '--caret-color', '--sub-color']) {
+    const [, a, b] = oklab(themeVar(v));
+    if (Math.hypot(a, b) < 0.05) continue;
+    const lab = oklab(themeVar(v));
+    let best: Slot = 'blue', d = Infinity;
+    for (const s of SLOTS) {
+      const q = oklab(slotColor(s));
+      const e = Math.hypot(lab[1] - q[1], lab[2] - q[2]); // by colour, not lightness: a shade moved off the land still counts
+      if (e < d) { d = e; best = s; }
+    }
+    return best;
   }
-  return out;
+  return 'blue';
 }
-/** The colour at (L, C, hue), its chroma pulled in until the screen can show it. */
-function shown(L: number, C: number, hue: number): string {
-  // yellows and yellow-greens only look like themselves when light: deep, they turn olive and muddy, so there they
-  // lean to amber and bronze; light, they are lifted a little
-  const d = (((hue * 180) / Math.PI) % 360 + 360) % 360;
-  const y = Math.max(0, 1 - Math.abs(d - 105) / 50);
-  if (L < 0.6) hue -= y * 0.5;
-  else L = Math.min(0.9, L + 0.13 * y * Math.max(0, Math.min(1, (0.8 - L) / 0.25)));
-  let c = rgbOf(L, C, hue);
-  while (!c && C > 0.01) c = rgbOf(L, (C -= 0.005), hue);
-  return hexOf(c ?? rgbOf(L, 0, hue) ?? [128, 128, 128]);
+/** The palette's hues in the order they are handed out: the main colour's first, then each next one three steps
+ *  round the wheel (red → green → purple → orange …), so places listed next to each other — neighbouring regions,
+ *  the commonest kinds — get clearly different colours, and a short list still spans the whole palette. */
+function slotOrder(): Slot[] {
+  const i0 = SLOTS.indexOf(mainSlot());
+  return SLOTS.map((_, i) => SLOTS[(i0 + i * 3) % 8]);
 }
-/** `n` soft colours of the current theme (regions, hand painting). */
+/** `n` colours of the current theme's palette (regions, chains): the main shades first, then the second shades. */
 export function themePalette(n: number): string[] {
-  const { L, C0 } = themeBase();
-  return themeHues(n).map((h) => shown(L, C0, h));
+  const order = slotOrder();
+  return Array.from({ length: n }, (_, i) => slotColor(order[i % 8], i >= 8 ? 1 : 0));
 }
-/** `n` clear line colours of the current theme (Shinkansen by operator): brighter and more saturated than the
- *  fills, so thin lines read on the land. */
+/** `n` line colours (Shinkansen by operator): the palette's hues in the same order, each in whichever of its two
+ *  shades stands further from the land, so a thin line still reads. */
 export function lineColors(n: number): string[] {
-  const dark = oklab(themeVar('--bg-color'))[0] < 0.6;
-  return themeHues(n).map((h) => shown(dark ? 0.76 : 0.55, 0.14, h));
+  const land = oklab(mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58));
+  const far = (h: string) => { const q = oklab(h); return Math.hypot(q[0] - land[0], q[1] - land[1], q[2] - land[2]); };
+  return slotOrder().concat(slotOrder()).slice(0, n).map((s) => {
+    const [a, b] = [slotColor(s), slotColor(s, 1)];
+    return far(b) > far(a) * 1.15 ? b : a;
+  });
 }
-/** `families` soft hues of the theme, each in two shades: on light themes a step apart in lightness, on dark ones
- *  (where the fills must stay deep under light names) a step apart in hue. Family 0 is the most common kind (市, 県)
- *  and covers half the map, so it is the calm base: a little softer. */
+/** `families` hues of the palette, each in its two shades. */
 function themeTones(families: number): (t: Tone) => string {
-  const { dark, L, C0 } = themeBase();
-  const hues = themeHues(families);
-  return (t) => {
-    const C = C0 * (t[0] ? 1 : 0.8);
-    if (dark) return shown(L + (t[1] ? 0.035 : 0), C, hues[t[0]] + (t[1] ? 0.4 : 0));
-    return shown(t[1] ? Math.max(0.62, L - 0.1) : t[0] ? L : L + 0.03, C * (t[1] ? 0.9 : 1), hues[t[0]]);
-  };
+  const order = slotOrder().slice(0, families);
+  return (t) => slotColor(order[t[0]], t[1]);
 }
 
 // ---------------------------------------------------------------- hand painting
-/** Paint colours are stored as slots (p0…p8) so they follow the theme: eight hues and a neutral. */
+/** Paint colours are stored as slots (p0…p8) so they follow the theme: the palette's eight hues (red, orange,
+ *  yellow, green, cyan, blue, purple, pink) and a neutral. */
 export const PAINT = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'];
 export function paintColor(slot: string): string {
   const i = PAINT.indexOf(slot);
   if (i < 0) return slot.startsWith('#') ? slot : '#888888';
-  return i === 8 ? themeVar('--sub-color') : themePalette(8)[i];
+  return i === 8 ? themeVar('--sub-color') : slotColor(SLOTS[i]);
 }
 // before slots: the fixed colours, in slot order
 const OLD_PAINT = ['#e0474f', '#f08c3a', '#f2c037', '#47b36b', '#3fc1b0', '#4aa3df', '#a06cd5', '#e05fa0', '#8a8f98'];

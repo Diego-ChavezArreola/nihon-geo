@@ -11,7 +11,7 @@ import { toHiragana } from 'wanakana';
 import { learned, isLearned, setLearned, onLearnedChange, kindOf, categoryOf, type ListKind } from '../learn';
 import { studyList, type StudyList } from '../studylist';
 import type { GameSettings } from '../game';
-import { COLOR_VIEWS, PAINT, paintColor, colorsFor, getPaint, setPaint, clearPaint, allPlaces, sameName, sameReading, type LegendEntry, type Place } from '../colorviews';
+import { COLOR_VIEWS, STAT_VIEWS, otherSameName, otherSameReading, placeById, PAINT, paintColor, colorsFor, getPaint, setPaint, clearPaint, allPlaces, sameName, sameReading, type LegendEntry, type Place } from '../colorviews';
 import { ruby } from './play';
 import { prefSummary } from './home';
 import { openPrefPicker } from '../prefpicker';
@@ -93,8 +93,23 @@ export function exploreScreen(arg?: unknown): Screen {
   };
   /** The numbers behind the konbini / population colours, for the tooltip. */
   function statLine(id: string): string {
+    if (view === 'samename') {
+      const p = placeById(id);
+      if (!p) return '';
+      const where = (q: Place) => q.name + (q.kind === 'pref' ? '' : `（${db.prefByCode.get(q.pref)?.name ?? ''}）`);
+      const list = (a: Place[]) => a.slice(0, 4).map(where).join('・') + (a.length > 4 ? ` ほか${a.length - 4}` : '');
+      const same = otherSameName(p), read = otherSameReading(p).filter((q) => !same.includes(q));
+      return (same.length ? `
+同じ名前: ${list(same)}` : '') + (read.length ? `
+同じ読み: ${list(read)}` : '');
+    }
     const st = statsNow();
     if (!st) return '';
+    if (view === 'pop' || view === 'density') {
+      const p = st.census.pop[id];
+      return p ? `
+人口 ${p[0].toLocaleString()} 人・${p[2].toLocaleString()} 人/km²` : '';
+    }
     if (view === 'konbini') {
       const n = st.konbini.n[id.length === 2 ? id : id.slice(0, 2)];
       if (!n) return '';
@@ -348,7 +363,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   let pickedLegend: string | null = null;
   const legendEl = $('.cv-legend');
   function applyColors(): void {
-    if ((view === 'konbini' || view === 'popchange') && !statsNow()) { loadStats().then(() => applyColors(), (e) => console.warn('stats', e)); }
+    if (STAT_VIEWS.includes(view) && !statsNow()) { loadStats().then(() => applyColors(), (e) => console.warn('stats', e)); }
     const r = colorsFor(view, layer === 'muni' ? 'muni' : 'pref', map.regionIds());
     map.setTints(view === 'none' ? null : r.tints);
     legend = r.legend;
@@ -376,7 +391,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
       + legend.map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${esc(e.key)}" style="--c:${e.color}" title="${pickedLegend === e.key ? 'もう一度クリックで全部の色に戻す' : 'クリックでこの色の場所だけ表示'}"><i></i><span>${esc(e.label)}</span><b>${e.ids.length}</b></button>`).join('')
       + `<div class="lg-hint">${pickedLegend ? 'もう一度クリックで全部の色に戻す' : '項目をクリックでその場所だけ表示'}</div>`
       + (view === 'konbini' ? `<div class="lg-hint lg-src">${esc(CREDITS.konbini)}（${statsNow()?.konbini.chains.map((c) => `${short(c.name)} ${c.asOf}`).join('・') ?? ''}）</div>` : '')
-      + (view === 'popchange' ? `<div class="lg-hint lg-src">${esc(CREDITS.census)}</div>` : '');
+      + (view === 'popchange' || view === 'pop' || view === 'density' ? `<div class="lg-hint lg-src">${esc(CREDITS.census)}</div>` : '');
   }
   function setView(v: ColorView): void {
     view = v;

@@ -8,7 +8,7 @@ export type Difficulty = 'easy' | 'hard' | 'hardcore' | 'learn';
 export type LearnOrder = 'geo' | 'random';
 export type CursorLabel = 'right' | 'below-right' | 'below' | 'above' | 'left' | 'off';
 export type CursorStyle = 'default' | 'crosshair' | 'dot' | 'ring' | 'crossdot' | 'image';
-export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint' | 'konbini' | 'popchange';
+export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint' | 'konbini' | 'popchange' | 'pop' | 'density' | 'gyo' | 'nchars' | 'kanji' | 'samename';
 
 export interface Config {
   theme: string;
