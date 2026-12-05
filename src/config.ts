@@ -1,4 +1,5 @@
 // User settings, persisted in localStorage (monkeytype-style config object).
+import type { LayerSet } from './layers';
 export type Category = 'pref' | 'muni' | 'landmark';
 /** yomi = 読みだけ: type the reading of the shown name, no pointing on the map */
 export type Mode = 'click' | 'reading' | 'flag' | 'yomi';
@@ -7,7 +8,7 @@ export type Difficulty = 'easy' | 'hard' | 'hardcore' | 'learn';
 export type LearnOrder = 'geo' | 'random';
 export type CursorLabel = 'right' | 'below-right' | 'below' | 'above' | 'left' | 'off';
 export type CursorStyle = 'default' | 'crosshair' | 'dot' | 'ring' | 'crossdot' | 'image';
-export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint';
+export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint' | 'konbini' | 'popchange';
 
 export interface Config {
   theme: string;
@@ -52,6 +53,8 @@ export interface Config {
   waterZones: boolean;
   /** 自由探索: colouring of the map ('none' | 'suffix' | 'type' | 'region' | 'paint') */
   colorView: ColorView;
+  /** extra map layers: sea depth (every map) and, in 自由探索, rail / mountains / volcanoes */
+  mapLayers: LayerSet;
   /** 自由探索 search: only inside the 範囲 (the prefectures picked for 市区町村) */
   searchScoped: boolean;
   // last used game settings
@@ -100,6 +103,7 @@ export const DEFAULT_CONFIG: Config = {
   waterZones: true,
   colorView: 'none',
   searchScoped: false,
+  mapLayers: { sea: true, shinkansen: false, rail: false, peaks: false, volcanoes: false },
   category: 'pref',
   mode: 'click',
   difficulty: 'easy',
@@ -118,7 +122,7 @@ const listeners: Listener[] = [];
 function load(): Config {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || '{}');
-    return { ...DEFAULT_CONFIG, ...raw, count: { ...DEFAULT_CONFIG.count, ...(raw.count || {}) } };
+    return { ...DEFAULT_CONFIG, ...raw, count: { ...DEFAULT_CONFIG.count, ...(raw.count || {}) }, mapLayers: { ...DEFAULT_CONFIG.mapLayers, ...(raw.mapLayers || {}) } };
   } catch {
     return { ...DEFAULT_CONFIG };
   }

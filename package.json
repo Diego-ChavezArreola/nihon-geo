@@ -27,6 +27,7 @@
     "@types/geojson": "^7946.0.16",
     "@types/topojson-client": "^3.1.5",
     "@types/topojson-specification": "^1.0.5",
+    "d3-contour": "^4.0.3",
     "mapshaper": "^0.8.14",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",

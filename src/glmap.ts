@@ -5,6 +5,9 @@ import type { Mesh } from './mesh';
 export type { Mesh };
 type Range = [number, number]; // [first index, count]
 type RGBA = [number, number, number, number];
+/** Drawn before the land: the sea's depth bands and the neighbouring countries (one group, a colour per part). The
+ *  inset gets its own copy, moved like the inset prefecture, over a cleared patch of background. */
+export interface GLUnder { group: GLGroup; parts: { id: string; color: RGBA }[]; inset?: { xf: [number, number, number]; clip: [number, number, number, number]; bg: RGBA } }
 
 export interface GLGroupInput {
   context: { id: string; mesh: Mesh }[];
@@ -148,6 +151,7 @@ export class GLRenderer {
     colors: { context: RGBA; land: RGBA; border: RGBA; outline: RGBA },
     /** draw into this screen rect only (CSS px), over a `bg` fill, at the real positions (a lens) */
     lens?: { rect: [number, number, number, number]; bg: RGBA },
+    under?: GLUnder,
   ): void {
     const gl = this.gl;
     const { k, x, y, dpr, w, h } = view;
@@ -187,6 +191,27 @@ export class GLRenderer {
       }
     };
 
+    if (under) {
+      const parts = () => { for (const p of under.parts) { const r = under.group.feat.get(p.id); if (!r) continue; gl.uniform4fv(this.uColor, p.color); draw(gl.TRIANGLES, r); } };
+      under.group.xf = undefined;
+      under.group.clip = undefined;
+      use(under.group);
+      parts();
+      if (under.inset && !lens) {
+        const [x0, y0, x1, y1] = under.inset.clip;
+        const bg = under.inset.bg;
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(Math.floor(x0 * dpr), Math.floor(h - y1 * dpr), Math.ceil((x1 - x0) * dpr), Math.ceil((y1 - y0) * dpr));
+        gl.clearColor(bg[0], bg[1], bg[2], 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        under.group.xf = under.inset.xf;
+        under.group.clip = under.inset.clip;
+        use(under.group);
+        parts();
+        under.group.xf = undefined;
+        under.group.clip = undefined;
+      }
+    }
     for (const g of groups) {
       use(g);
       gl.uniform4fv(this.uColor, colors.context);

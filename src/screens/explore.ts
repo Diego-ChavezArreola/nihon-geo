@@ -15,6 +15,11 @@ import { COLOR_VIEWS, PAINT, paintColor, colorsFor, getPaint, setPaint, clearPai
 import { ruby } from './play';
 import { prefSummary } from './home';
 import { openPrefPicker } from '../prefpicker';
+import { CREDITS, loadStats, statsNow, type LayerName } from '../layers';
+
+/** Short konbini chain names for tooltips and credits. */
+const short = (name: string) => name.replace(/‐.*$/, '').replace('ファミリーマート', 'ファミマ').replace('セイコーマート', 'セコマ');
+const LAYER_MENU: [LayerName, string][] = [['sea', '海の深さ・周りの国'], ['shinkansen', '新幹線'], ['rail', '在来線・私鉄'], ['peaks', '山（主な山・各県の最高地点）'], ['volcanoes', '活火山']];
 
 /** 'lm' (landmarks) is a 学習 list only: the prefecture map with pins. */
 type Layer = ListKind;
@@ -54,6 +59,10 @@ export function exploreScreen(arg?: unknown): Screen {
         <button class="cb-btn toggle" data-t="colors" title="色分け（c）">${icon('palette')}<span class="cv-label">色分け</span>${icon('chevron', 'cv-chev')}</button>
         <div class="ex-colors hidden">${COLOR_VIEWS.map(([v, l]) => `<button class="ex-cv" data-cv="${v}">${l}</button>`).join('')}</div>
       </div>
+      <div class="cb-group layers-group">
+        <button class="cb-btn toggle" data-t="layers" title="地図の表示">${icon('layers')}地図${icon('chevron', 'cv-chev')}</button>
+        <div class="ex-layers hidden">${LAYER_MENU.map(([k, l]) => `<button class="ex-cv ex-ly" data-ly="${k}">${l}</button>`).join('')}<div class="ly-credit"></div></div>
+      </div>
       <div class="ex-search">
         ${icon('search')}<input placeholder="地名・読み・ローマ字で検索" spellcheck="false" autocomplete="off">
         <div class="ex-results"></div>
@@ -78,8 +87,30 @@ export function exploreScreen(arg?: unknown): Screen {
   const lmById = new Map(db.landmarks.map((l) => [l.id, l]));
   map.tooltipText = (id) => {
     const lm = lmById.get(id);
-    return lm ? `${lm.name}　${lm.kana}` : `${nameOf(id)}　${readingOf(id)}`;
+    const base = lm ? `${lm.name}　${lm.kana}` : `${nameOf(id)}　${readingOf(id)}`;
+    return lm ? base : base + statLine(id);
   };
+  /** The numbers behind the konbini / population colours, for the tooltip. */
+  function statLine(id: string): string {
+    const st = statsNow();
+    if (!st) return '';
+    if (view === 'konbini') {
+      const n = st.konbini.n[id.length === 2 ? id : id.slice(0, 2)];
+      if (!n) return '';
+      return `
+${id.length === 2 ? '' : '（県全体）'}` + st.konbini.chains.map((c, i) => [short(c.name), n[i]] as const).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).map(([nm, v]) => `${nm} ${v.toLocaleString()}`).join('・');
+    }
+    if (view === 'popchange') {
+      const p = st.census.pop[id];
+      if (!p) return '';
+      if (!(p[1] > 0)) return `
+${p[0].toLocaleString()} 人（2020年は避難指示で 0 人）`;
+      const ch = ((p[0] - p[1]) / p[1]) * 100;
+      return `
+${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '−'}${Math.abs(ch).toFixed(1)}%）`;
+    }
+    return '';
+  }
   map.nameFor = (id) => lmById.get(id)?.name ?? (layer === 'muni' ? db.muniByCode.get(id)?.name ?? nameOf(id) : nameOf(id));
   map.nameKana = (id) => {
     if (!config.furigana) return undefined;
@@ -314,6 +345,7 @@ export function exploreScreen(arg?: unknown): Screen {
   let pickedLegend: string | null = null;
   const legendEl = $('.ex-legend');
   function applyColors(): void {
+    if ((view === 'konbini' || view === 'popchange') && !statsNow()) { loadStats().then(() => applyColors(), (e) => console.warn('stats', e)); }
     const r = colorsFor(view, layer === 'muni' ? 'muni' : 'pref', map.regionIds());
     map.setTints(view === 'none' ? null : r.tints);
     legend = r.legend;
@@ -339,7 +371,9 @@ export function exploreScreen(arg?: unknown): Screen {
     }
     legendEl.innerHTML = `<div class="lg-title">${icon('palette')}${esc(COLOR_VIEWS.find(([v]) => v === view)![1])}</div>`
       + legend.map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${esc(e.key)}" style="--c:${e.color}" title="${pickedLegend === e.key ? 'もう一度クリックで全部の色に戻す' : 'クリックでこの色の場所だけ表示'}"><i></i><span>${esc(e.label)}</span><b>${e.ids.length}</b></button>`).join('')
-      + `<div class="lg-hint">${pickedLegend ? 'もう一度クリックで全部の色に戻す' : '項目をクリックでその場所だけ表示'}</div>`;
+      + `<div class="lg-hint">${pickedLegend ? 'もう一度クリックで全部の色に戻す' : '項目をクリックでその場所だけ表示'}</div>`
+      + (view === 'konbini' ? `<div class="lg-hint lg-src">${esc(CREDITS.konbini)}（${statsNow()?.konbini.chains.map((c) => `${short(c.name)} ${c.asOf}`).join('・') ?? ''}）</div>` : '')
+      + (view === 'popchange' ? `<div class="lg-hint lg-src">${esc(CREDITS.census)}</div>` : '');
   }
   function setView(v: ColorView): void {
     view = v;
@@ -579,6 +613,7 @@ export function exploreScreen(arg?: unknown): Screen {
     else if (b.dataset.t === 'names') { names = !names; map.setShowNames(names); b.classList.toggle('active', names); }
     else if (b.dataset.t === 'furi') toggleFuri();
     else if (b.dataset.t === 'colors') $('.ex-colors').classList.toggle('hidden');
+    else if (b.dataset.t === 'layers') $('.ex-layers').classList.toggle('hidden');
   });
   el.querySelector('.ex-colors')!.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest('[data-cv]') as HTMLElement | null;
@@ -590,7 +625,26 @@ export function exploreScreen(arg?: unknown): Screen {
   document.addEventListener('pointerdown', closeColorMenu);
   function closeColorMenu(e: PointerEvent): void {
     if (!(e.target as HTMLElement).closest?.('.colors-group')) $('.ex-colors').classList.add('hidden');
+    if (!(e.target as HTMLElement).closest?.('.layers-group')) $('.ex-layers').classList.add('hidden');
   }
+  // ---------------------------------------------------------- extra layers (地図): sea, rail, mountains, volcanoes
+  function applyLayers(): void {
+    const L = config.mapLayers;
+    map.setLayers(L);
+    el.querySelectorAll<HTMLElement>('.ex-ly').forEach((b) => b.classList.toggle('on', L[b.dataset.ly as LayerName]));
+    const on = LAYER_MENU.map(([k]) => k).filter((k) => L[k]);
+    el.querySelector('[data-t="layers"]')!.classList.toggle('active', on.some((k) => k !== 'sea'));
+    el.querySelector('.ly-credit')!.innerHTML = [...new Set(on.map((k) => CREDITS[k]))].map(esc).join('<br>');
+  }
+  el.querySelector('.ex-layers')!.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('[data-ly]') as HTMLElement | null;
+    if (!b) return;
+    playClick();
+    const k = b.dataset.ly as LayerName;
+    setConfig('mapLayers', { ...config.mapLayers, [k]: !config.mapLayers[k] });
+    applyLayers();
+  });
+  applyLayers();
   function toggleFuri(): void {
     setConfig('furigana', !config.furigana);
     el.querySelector('[data-t="furi"]')!.classList.toggle('active', config.furigana);

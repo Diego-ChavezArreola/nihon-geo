@@ -4,11 +4,12 @@
 // Also: which places share a name or a reading (search + the place card).
 import { db, type Muni } from './data';
 import { dataChanged, type ColorView } from './config';
+import { statsNow } from './layers';
 
 export interface LegendEntry { key: string; label: string; sub?: string; color: string; ids: string[] }
 export interface ColorResult { tints: Map<string, string>; legend: LegendEntry[] }
 
-export const COLOR_VIEWS: [ColorView, string][] = [['none', 'なし'], ['suffix', '読み方（し・まち・ちょう…）'], ['type', '種別'], ['region', '地方'], ['paint', '自分で塗る']];
+export const COLOR_VIEWS: [ColorView, string][] = [['none', 'なし'], ['suffix', '読み方（し・まち・ちょう…）'], ['type', '種別'], ['region', '地方'], ['konbini', 'コンビニ（県で一番多いチェーン）'], ['popchange', '人口の増減（2020→2025年）'], ['paint', '自分で塗る']];
 
 // Colours come from the theme (themeTones): one soft hue per family ([family, shade]), the first being the theme's
 // own colour, and two readings of one kanji (まち・ちょう, むら・そん) share a hue in two shades — four gentle hues,
@@ -87,9 +88,56 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
       const r = pref && regionOf.get(pref);
       if (r) put(id, legend.find((x) => x.key === r)!);
     }
+  } else if (view === 'konbini') {
+    const st = statsNow();
+    if (!st) return { tints, legend };
+    const pal = themePalette(st.konbini.chains.length);
+    st.konbini.chains.forEach((c, i) => entry(c.key, c.name, pal[i]));
+    for (const id of ids) {
+      const n = st.konbini.n[id.length === 2 ? id : db.muniByCode.get(id)?.pref ?? id.slice(0, 2)];
+      if (!n) continue;
+      const top = n.indexOf(Math.max(...n));
+      put(id, legend[top]);
+    }
+  } else if (view === 'popchange') {
+    const st = statsNow();
+    if (!st) return { tints, legend };
+    const cs = changeColors();
+    POP_CLASSES.forEach((c, i) => entry(c.key, c.label, cs[i]));
+    for (const id of ids) {
+      const ch = popChange(id);
+      if (ch === null) continue;
+      put(id, legend[POP_CLASSES.findIndex((c) => ch < c.below)]);
+    }
   }
   // on the municipality layer every kind is listed (a 0 says "none in this range"); elsewhere only the ones present
   return { tints, legend: legend.filter((e) => e.ids.length || (muniLayer && (view === 'suffix' || view === 'type'))) };
+}
+
+// ---------------------------------------------------------------- census: population change 2020 → 2025
+const POP_CLASSES = [
+  { key: 'm10', label: '−10% 以上減', below: -10 },
+  { key: 'm5', label: '−5〜−10%', below: -5 },
+  { key: 'm2', label: '−2〜−5%', below: -2 },
+  { key: 'm0', label: '0〜−2%', below: 0 },
+  { key: 'p0', label: '0〜+2%', below: 2 },
+  { key: 'p2', label: '+2% 以上増', below: Infinity },
+];
+/** % change 2020 → 2025 (a designated city: the whole city when its wards are not split out), or null. */
+export function popChange(id: string): number | null {
+  const p = statsNow()?.census.pop[id];
+  return p && p[0] > 0 && p[1] > 0 ? ((p[0] - p[1]) / p[1]) * 100 : null;
+}
+/** Diverging: decline in the theme's error hue (deeper = more), growth in its main hue. */
+function changeColors(): string[] {
+  const { dark, L } = themeBase();
+  const hueOf = (v: string) => { const [, a, b] = oklab(themeVar(v)); return Math.hypot(a, b) < 0.04 ? null : Math.atan2(b, a); };
+  const down = hueOf('--error-color') ?? 0.5;
+  let up = hueOf('--main-color') ?? down + Math.PI;
+  if (angle(up, down) < 1.2) up = down + Math.PI * 0.8;
+  // the mildest classes sit near the plain land; the strongest are bright on dark themes, deep on light ones
+  const at = (hue: number, t: number) => shown(dark ? L - 0.05 + 0.24 * t : L + 0.04 - 0.3 * t, 0.012 + 0.15 * t, hue);
+  return [at(down, 1), at(down, 0.62), at(down, 0.32), at(down, 0.08), at(up, 0.3), at(up, 0.85)];
 }
 
 // ---------------------------------------------------------------- theme colours
@@ -167,6 +215,12 @@ function shown(L: number, C: number, hue: number): string {
 export function themePalette(n: number): string[] {
   const { L, C0 } = themeBase();
   return themeHues(n).map((h) => shown(L, C0, h));
+}
+/** `n` clear line colours of the current theme (Shinkansen by operator): brighter and more saturated than the
+ *  fills, so thin lines read on the land. */
+export function lineColors(n: number): string[] {
+  const dark = oklab(themeVar('--bg-color'))[0] < 0.6;
+  return themeHues(n).map((h) => shown(dark ? 0.76 : 0.55, 0.14, h));
 }
 /** `families` soft hues of the theme, each in two shades: on light themes a step apart in lightness, on dark ones
  *  (where the fills must stay deep under light names) a step apart in hue. Family 0 is the most common kind (市, 県)

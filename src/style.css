@@ -198,7 +198,7 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .map-label.recap small { color: var(--text-color); }
 .map-tooltip {
   position: absolute; left: 0; top: 0; background: var(--sub-alt-color); color: var(--text-color); padding: 0.3rem 0.65rem;
-  border-radius: 0.4rem; font-size: 0.85rem; font-family: var(--font-jp); pointer-events: none; opacity: 0; white-space: nowrap;
+  border-radius: 0.4rem; font-size: 0.85rem; font-family: var(--font-jp); pointer-events: none; opacity: 0; white-space: pre;
   z-index: 6; transition: opacity 0.1s; box-shadow: var(--shadow);
 }
 .map-tooltip.show { opacity: 1; }
@@ -540,7 +540,7 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .cb-btn.toggle.active { color: var(--main-color); }
 .ex-search {
   position: relative; background: var(--sub-alt-color); border-radius: var(--round); display: flex; align-items: center; gap: 0.45rem;
-  padding: 0 0.7rem; color: var(--sub-color); margin-left: auto;
+  padding: 0 0.7rem; color: var(--sub-color);
 }
 .ex-search input { background: none; border: 0; outline: none; color: var(--text-color); font-family: var(--font); font-size: 0.85rem; height: 2.15rem; width: 15rem; }
 .ex-search input::placeholder { color: var(--sub-color); }
@@ -679,7 +679,6 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
   .set-nav { display: none; }
   .set-row { grid-template-columns: 1fr; }
   .q-name { font-size: 2rem; }
-  .ex-search { margin-left: 0; }
   #top { padding: 0.8rem 1rem 0.4rem; }
 }
 
@@ -857,6 +856,16 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
   box-shadow: var(--shadow), 0 0 0 1px var(--sub-alt-color); padding: 0.3rem; display: flex; flex-direction: column; z-index: 8;
 }
 .ex-colors.hidden { display: none; }
+.layers-group { position: relative; }
+.ex-layers {
+  position: absolute; top: calc(100% + 0.3rem); left: 0; min-width: 15rem; background: var(--bg-color); border-radius: var(--round);
+  box-shadow: var(--shadow), 0 0 0 1px var(--sub-alt-color); padding: 0.3rem; display: flex; flex-direction: column; z-index: 8;
+}
+.ex-layers.hidden { display: none; }
+.ex-ly::before { content: '○ '; font-size: 0.6rem; vertical-align: middle; color: var(--sub-color); }
+.ex-ly.on::before { content: '● '; color: var(--main-color); }
+.ly-credit { color: var(--sub-color); font-size: 0.66rem; line-height: 1.5; padding: 0.3rem 0.7rem 0.2rem; font-family: var(--font-jp); }
+.ly-credit:empty { display: none; }
 .ex-cv {
   text-align: left; background: none; border: 0; color: var(--text-color); cursor: pointer; padding: 0.45rem 0.7rem; border-radius: 0.4rem;
   font-family: var(--font-jp); font-size: 0.84rem;
@@ -910,8 +919,11 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 }
 .lg-clear:hover { color: var(--wrong); }
 
-.ex-results { display: none; left: auto; width: min(27rem, calc(100vw - 2rem)); max-height: min(70vh, 34rem); flex-direction: column; z-index: 9; box-shadow: var(--shadow), 0 0 0 1px var(--sub-alt-color); }
+.ex-results { display: none; left: 0; width: min(27rem, calc(100vw - 2rem)); max-height: min(calc(100vh - 20rem), 34rem); flex-direction: column; z-index: 9; box-shadow: var(--shadow), 0 0 0 1px var(--sub-alt-color); }
 .ex-results.open { display: flex; }
+/* the panel hangs under the search box; when the box is near the right edge it opens leftward instead, and it always
+   ends above the zoom buttons */
+@media (max-width: 1150px) { .ex-results { left: auto; right: 0; } }
 .ex-res-head { display: flex; align-items: center; gap: 0.3rem; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--sub-alt-color); flex: none; }
 .ex-tabs { display: flex; gap: 0.1rem; margin-right: auto; }
 .ex-tabs button {

@@ -13,7 +13,9 @@ import type { Feature, Geometry, MultiPolygon, Polygon } from 'geojson';
 import { db, indexTopo, loadDetail, type Topo } from './data';
 import { config } from './config';
 import { toast } from './ui';
-import { GLRenderer, type GLGroup } from './glmap';
+import { GLRenderer, type GLGroup, type GLUnder } from './glmap';
+import { NO_LAYERS, SEA_ORDER, loadSea, loadRail, loadPeaks, type LayerSet, type SeaData, type RailData, type PeaksData, type Peak, type Station } from './layers';
+import { lineColors } from './colorviews';
 import { buildMesh, type Mesh } from './mesh';
 import type { MeshItem, WorkerIn, WorkerOut } from './meshworker';
 
@@ -653,6 +655,15 @@ export class MapView {
   private arrows: Arrow[] = [];
   /** A place shown magnified in a corner lens while it's too small (or off screen) to see. */
   private loupe: string | null = null;
+  // extra layers (layers.ts): sea depth under the land; rail, mountains and volcanoes over it
+  private layerSet: LayerSet = { ...NO_LAYERS };
+  private seaData: SeaData | null = null;
+  private seaGL: GLGroup | null = null;
+  private rail: RailData | null = null;
+  private peaks: PeaksData | null = null;
+  /** symbols drawn last frame (screen px), for the hover tooltip */
+  private marks: { x: number; y: number; tip: string }[] = [];
+  private opColors = new Map<string, string>();
   t: ZoomTransform = zoomIdentity;
   readonly ready: Promise<void>;
   insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -715,6 +726,14 @@ export class MapView {
     this.canvas.addEventListener('click', (ev) => clickAt(ev.offsetX, ev.offsetY, ev));
     this.canvas.addEventListener('pointermove', (ev) => {
       if (this.moving || ev.buttons) return;
+      const mark = this.markAt(ev.offsetX, ev.offsetY);
+      if (mark) {
+        this.setHover(null);
+        this.tooltip.textContent = mark.tip;
+        this.tooltip.style.transform = `translate(${ev.offsetX + 14}px, ${ev.offsetY + 16}px)`;
+        this.tooltip.classList.add('show');
+        return;
+      }
       const id = this.pinAt(ev.offsetX, ev.offsetY) ?? this.regionAt(ev.offsetX, ev.offsetY);
       this.setHover(id);
       this.onHover?.(id, ev);
@@ -729,8 +748,9 @@ export class MapView {
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.root);
     if (import.meta.env.DEV) (window as unknown as { __map: MapView }).__map = this; // perf debugging
+    if (config.mapLayers.sea) this.setLayers({ sea: true }); // the sea floor under every map
     // theme / colour-mode changes → new palette
-    this.mo = new MutationObserver(() => { this.pal = readPalette(); this.checkSprites(); this.invalidate(); });
+    this.mo = new MutationObserver(() => { this.pal = readPalette(); this.opColors.clear(); this.checkSprites(); this.invalidate(); });
     this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-colors', 'class'] });
   }
 
@@ -1219,6 +1239,27 @@ export class MapView {
       ctx.lineWidth = lw / s;
     };
 
+    // 0) the sea floor and the neighbours' coasts, under everything (and again inside the inset's frame)
+    if (this.layerSet.sea && this.seaData) {
+      const tones = this.seaTones();
+      const fillSea = () => { for (const id of SEA_ORDER) { const path = this.seaData!.paths.get(id); if (path) { ctx.fillStyle = css(tones[id]); ctx.fill(path); } } };
+      fillSea();
+      const fr = this.insetFrame();
+      if (fr) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.beginPath();
+        ctx.rect(fr[0], fr[1], fr[2] - fr[0], fr[3] - fr[1]);
+        ctx.clip();
+        ctx.fillStyle = css(p.bg);
+        ctx.fill();
+        const [ox, oy, s] = this.xfOf(this.insetPref!);
+        ctx.setTransform(dpr * k * s, 0, 0, dpr * k * s, dpr * (x + ox * k), dpr * (y + oy * k));
+        fillSea();
+        ctx.restore();
+      }
+    }
+
     // 1) land, one fill per prefecture
     ctx.fillStyle = css(this.brightContext ? p.land : p.dim);
     for (const g of visible) if (g.ctxPath) { at(g.pref); ctx.fill(g.ctxPath); }
@@ -1252,7 +1293,8 @@ export class MapView {
     }
     if (clipped) ctx.restore();
 
-    // 4) names, pins, inset frame, arrows (screen space)
+    // 4) rail, mountains; names, pins, inset frame, arrows (screen space)
+    this.drawLayers2D();
     busy = this.drawNames(now, false) || busy;
     busy = this.drawPins(now) || busy;
     busy = this.drawNames(now, true) || busy;
@@ -1300,7 +1342,19 @@ export class MapView {
     const f = (c: RGB, a = 1): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, a];
     const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(this.restLand()), border: f(this.borderColor()), outline: f(p.sub, 0.9) };
     const view = { k, x, y, dpr: this.dpr, w: this.glCanvas.width, h: this.glCanvas.height };
-    this.glr!.render(view, visible, specials, colors);
+    // the sea floor under the land (a GL group of its own, built once)
+    let under: GLUnder | undefined;
+    if (this.layerSet.sea && this.seaData) {
+      this.seaGL ??= this.glr!.buildGroup({ context: this.seaData.meshes, regions: [], outlines: [] });
+      const tones = this.seaTones();
+      const fr = this.insetFrame();
+      under = {
+        group: this.seaGL,
+        parts: SEA_ORDER.map((id) => ({ id, color: f(tones[id]) })),
+        inset: fr ? { xf: this.xfOf(this.insetPref!), clip: fr, bg: f(p.bg) } : undefined,
+      };
+    }
+    this.glr!.render(view, visible, specials, colors, undefined, under);
     // the lens: the same scene again, real geography, zoomed in on the place, in a box in the corner
     const lens = this.lensView();
     if (lens) {
@@ -1309,16 +1363,231 @@ export class MapView {
       const inLens = (b: Bounds) => !(b[1][0] < lx0 || b[0][0] > lx1 || b[1][1] < ly0 || b[0][1] > ly1);
       const groups: GLGroup[] = [];
       for (const g of this.groups.values()) { const gl = g.gl ?? this.retired.get(g.pref); if (gl && inLens(g.bounds)) groups.push(gl); }
-      this.glr!.render({ ...view, k: t.k, x: t.x, y: t.y }, groups, specials, colors, { rect, bg: f(p.bg) });
+      this.glr!.render({ ...view, k: t.k, x: t.x, y: t.y }, groups, specials, colors, { rect, bg: f(p.bg) }, under && { ...under, inset: undefined });
     }
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.drawLayers2D();
     busy = this.drawNames(now, false) || busy;
     busy = this.drawPins(now) || busy;
     busy = this.drawNames(now, true) || busy;
     this.drawOverlay2D();
     if (busy) this.invalidate();
+  }
+
+  // ---------------------------------------------------------------- extra layers
+  /** Turn layers on / off; their data loads on first use. */
+  setLayers(on: Partial<LayerSet>): void {
+    Object.assign(this.layerSet, on);
+    const L = this.layerSet;
+    const after = (p: Promise<unknown>) => p.then(() => this.invalidate(), (e) => console.warn('layer', e));
+    if (L.sea && !this.seaData) after(loadSea().then((d) => { this.seaData = d; }));
+    if ((L.shinkansen || L.rail) && !this.rail) after(loadRail().then((d) => { this.rail = d; }));
+    if ((L.peaks || L.volcanoes) && !this.peaks) after(loadPeaks().then((d) => {
+      // priority order: high points, watched volcanoes, other volcanoes, then peaks from the highest down
+      const vol = [...d.volcanoes].sort((a, b) => (b.watch ?? 0) - (a.watch ?? 0) || b.h - a.h);
+      this.peaks = { high: d.high, volcanoes: vol, peaks: [...d.peaks].sort((a, b) => b.h - a.h) };
+    }));
+    if (!L.shinkansen && !L.rail && !L.peaks && !L.volcanoes) this.marks = [];
+    this.invalidate();
+  }
+  get layers(): LayerSet { return { ...this.layerSet }; }
+
+  /** Sea-floor tones from the theme: open ocean = the page; shelves lighter toward the land, trenches darker. */
+  private seaTones(): Record<string, RGB> {
+    const p = this.pal;
+    const dark = (p.bg[0] * 0.3 + p.bg[1] * 0.59 + p.bg[2] * 0.11) < 128;
+    const T = mix(p.sub, p.main, 0.8);
+    const toward = (c: RGB, t: number) => mix(c, p.bg, t);
+    return {
+      d0: dark ? toward([0, 0, 0], 0.22) : toward(p.sub, 0.07),
+      d1: dark ? toward([0, 0, 0], 0.38) : toward(p.sub, 0.13),
+      s4000: toward(T, 0.035),
+      s2000: toward(T, 0.06),
+      s1000: toward(T, 0.085),
+      s200: toward(T, 0.14),
+      land: mix(p.land, p.bg, 0.45),
+    };
+  }
+  /** The inset's frame (CSS px) while it is out, without the growth used while it slides. */
+  private insetFrame(): [number, number, number, number] | null {
+    if (!this.insetSrc || !this.insetPref || this.insetF() <= 0.02) return null;
+    const b = this.shifted(this.insetSrc, this.xfOf(this.insetPref));
+    const { k, x, y } = this.t;
+    return [b[0][0] * k + x, b[0][1] * k + y, b[1][0] * k + x, b[1][1] * k + y];
+  }
+  private markAt(sx: number, sy: number): { tip: string } | null {
+    let best: { tip: string } | null = null, bd = 8 * 8;
+    for (const m of this.marks) { const d = (m.x - sx) ** 2 + (m.y - sy) ** 2; if (d < bd) { bd = d; best = m; } }
+    return best;
+  }
+
+  /** Rail lines, stations, mountains and volcanoes, in screen space over the land (under the names). */
+  private drawLayers2D(): void {
+    this.marks = [];
+    const L = this.layerSet;
+    const showRail = (L.shinkansen || L.rail) && this.rail, showPeaks = (L.peaks || L.volcanoes) && this.peaks;
+    if (!showRail && !showPeaks) return;
+    const ctx = this.ctx;
+    const p = this.pal;
+    const { k, x, y } = this.t;
+    const dpr = this.dpr;
+    const rel = k / this.k0;
+    const frame = this.insetPref === '47' ? this.insetFrame() : null;
+    const okXF = frame ? this.xfOf('47') : NO_XF;
+    const toScreen = (px: number, py: number, ok?: unknown): [number, number] => {
+      const o = ok ? okXF : NO_XF;
+      return [(px * o[2] + o[0]) * k + x, (py * o[2] + o[1]) * k + y];
+    };
+    const inFrame = (sx: number, sy: number) => !frame || (sx >= frame[0] && sy >= frame[1] && sx <= frame[2] && sy <= frame[3]);
+    const onScreen = (sx: number, sy: number) => sx > -20 && sy > -20 && sx < this.cw + 20 && sy < this.ch + 20;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    const placed: [number, number, number, number][] = []; // label boxes
+    const free = (b: [number, number, number, number]) => !placed.some((q) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]);
+    const font = (px: number, bold = false) => `${bold ? 600 : 400} ${px}px ${this.nameFam}`;
+    const label = (text: string, sx: number, sy: number, ink: RGB, size = 11, bold = false) => {
+      ctx.font = font(size, bold);
+      const w = ctx.measureText(text).width;
+      for (const [dx, dy, align] of [[6, 0, 'left'], [-6, 0, 'right'], [0, -9, 'center']] as const) {
+        const x0 = align === 'left' ? sx + dx : align === 'right' ? sx + dx - w : sx - w / 2;
+        const b: [number, number, number, number] = [x0 - 2, sy + dy - size / 2 - 2, x0 + w + 2, sy + dy + size / 2 + 2];
+        if (!free(b)) continue;
+        placed.push(b);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = css(p.bg, 0.85);
+        ctx.strokeText(text, x0, sy + dy);
+        ctx.fillStyle = css(ink);
+        ctx.fillText(text, x0, sy + dy);
+        return;
+      }
+    };
+
+    // rail: everything else thin and quiet, JR a little stronger, then the Shinkansen in a colour per company
+    if (showRail) {
+      const r = this.rail!;
+      const stroke = (path: Path2D, color: string, w: number, ok = false) => {
+        if (ok) {
+          if (!frame && this.insetPref === '47' && this.insetF() > 0) return; // mid-slide: skip
+          const [ox, oy, s] = okXF;
+          ctx.setTransform(dpr * k * s, 0, 0, dpr * k * s, dpr * (x + ox * k), dpr * (y + oy * k));
+          ctx.lineWidth = w / (k * s);
+        } else {
+          ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * x, dpr * y);
+          ctx.lineWidth = w / k;
+        }
+        ctx.strokeStyle = color;
+        ctx.stroke(path);
+      };
+      const clipFrame = (fn: () => void) => {
+        if (!frame) return fn();
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.beginPath();
+        ctx.rect(frame[0], frame[1], frame[2] - frame[0], frame[3] - frame[1]);
+        ctx.clip();
+        fn();
+        ctx.restore();
+      };
+      const thin = Math.min(1.2, 0.6 + 0.15 * Math.log2(Math.max(1, rel)));
+      if (L.rail) {
+        stroke(r.other, css(p.sub, 0.75), thin);
+        stroke(r.jr, css(p.text, 0.42), thin + 0.35);
+        clipFrame(() => stroke(r.okinawa, css(p.text, 0.42), thin + 0.35, true));
+      }
+      if (L.shinkansen) {
+        if (this.opColors.size !== r.ops.length) {
+          const cs = lineColors(r.ops.length);
+          this.opColors = new Map(r.ops.map((op, i) => [op, cs[i]]));
+        }
+        const w = Math.min(3.2, 1.6 + 0.45 * Math.log2(Math.max(1, rel)));
+        for (const s of r.shinkansen) stroke(s.path, css(p.bg, 0.8), w + 2.2);
+        for (const s of r.shinkansen) stroke(s.path, this.opColors.get(s.op) ?? css(p.main), w);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (rel >= 2) {
+          const opOf = new Map(r.shinkansen.map((s) => [s.line, s.op]));
+          const shown: { s: Station; sx: number; sy: number }[] = [];
+          for (const s of r.stations) {
+            const [sx, sy] = toScreen(s.x, s.y);
+            if (!onScreen(sx, sy)) continue;
+            ctx.beginPath();
+            ctx.arc(sx, sy, w * 0.75 + 1, 0, Math.PI * 2);
+            ctx.fillStyle = css(p.bg);
+            ctx.fill();
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = this.opColors.get(opOf.get(s.lines[0]) ?? '') ?? css(p.main);
+            ctx.stroke();
+            this.marks.push({ x: sx, y: sy, tip: `${s.name}駅 — ${s.lines.join('・')}` });
+            shown.push({ s, sx, sy });
+          }
+          if (rel >= 4.5) for (const { s, sx, sy } of shown) label(s.name, sx, sy, mix(p.text, p.sub, 0.85), 11);
+        }
+      }
+    }
+
+    // mountains and volcanoes: the most important first; nothing drawn on top of what is already there
+    if (showPeaks) {
+      const d = this.peaks!;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const list: Peak[] = [];
+      if (L.peaks) list.push(...d.high);
+      if (L.volcanoes) list.push(...d.volcanoes.filter((v) => v.watch || rel >= 1.6));
+      if (L.peaks) {
+        const min = rel < 1.6 ? 3000 : rel < 3.5 ? 2000 : 0;
+        for (const q of d.peaks) { if (q.h < min) break; list.push(q); }
+      }
+      const dots: [number, number][] = [];
+      const prefName = (c: string) => db.prefs.find((q) => q.code === c)?.name ?? c;
+      const tri = (sx: number, sy: number, r: number) => {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - r);
+        ctx.lineTo(sx + r * 0.95, sy + r * 0.65);
+        ctx.lineTo(sx - r * 0.95, sy + r * 0.65);
+        ctx.closePath();
+      };
+      const nameLabels = rel >= 2.5, keyLabels = rel >= 1.3;
+      for (const q of list) {
+        const [sx, sy] = toScreen(q.x, q.y, q.ok);
+        if (!onScreen(sx, sy) || (q.ok && !inFrame(sx, sy))) continue;
+        if (q.ok && !frame && this.insetPref === '47' && this.insetF() > 0) continue;
+        if (dots.some(([a, b]) => (a - sx) ** 2 + (b - sy) ** 2 < 49)) continue;
+        dots.push([sx, sy]);
+        let tip: string;
+        if (q.kind === 'volcano') {
+          tri(sx, sy, q.watch ? 5.5 : 5);
+          ctx.fillStyle = css(p.bg);
+          ctx.fill();
+          if (q.watch) { ctx.fillStyle = css(p.wrong); ctx.fill(); }
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = css(p.wrong);
+          ctx.stroke();
+          tip = `${q.name}${q.kana ? `（${q.kana}）` : ''}${q.h} m — ${q.watch ? '常時観測火山' : '活火山'}`;
+        } else if (q.kind === 'high') {
+          tri(sx, sy, 5.5);
+          ctx.fillStyle = css(p.main);
+          ctx.fill();
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = css(p.bg, 0.9);
+          ctx.stroke();
+          tip = `${q.name}${q.kana ? `（${q.kana}）` : ''}${q.h} m — ${(q.prefs ?? []).map(prefName).join('・')}の最高地点`;
+        } else {
+          tri(sx, sy, 4);
+          ctx.fillStyle = css(mix(p.text, p.sub, 0.7));
+          ctx.fill();
+          tip = `${q.name}${q.kana ? `（${q.kana}）` : ''}${q.h} m`;
+        }
+        this.marks.push({ x: sx, y: sy, tip });
+        if (nameLabels || (keyLabels && (q.kind === 'high' || q.h >= 3000))) {
+          const short = q.name.replace(/＜.*＞|（.*）/g, '');
+          label(`${short} ${q.h}`, sx, sy, q.kind === 'volcano' ? mix(p.wrong, p.text, 0.6) : mix(p.text, p.sub, 0.8), 10.5);
+        }
+      }
+    }
+    ctx.restore();
   }
 
   /** Screen-space extras on the 2D canvas: the inset's frame, recap arrows. */
@@ -2128,6 +2397,7 @@ export class MapView {
       for (const g of this.groups.values()) if (g.gl) this.glr.freeGroup(g.gl);
       for (const r of this.retired.values()) this.glr.freeGroup(r);
       this.retired.clear();
+      if (this.seaGL) { this.glr.freeGroup(this.seaGL); this.seaGL = null; }
       this.glr.gl.getExtension('WEBGL_lose_context')?.loseContext(); // free the GPU context right away
     }
     this.sel.interrupt();
