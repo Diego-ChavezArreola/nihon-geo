@@ -1,4 +1,4 @@
-import { h, type Screen, esc, toast } from '../ui';
+import { h, type Screen, esc, toast, confirmDanger } from '../ui';
 import { icon } from '../icons';
 import { config, setConfig, resetConfig, clearBests, type Config } from '../config';
 import { THEME_NAMES, THEMES, setTheme, previewTheme, clearPreview, FONTS, applyFont } from '../theme';
@@ -22,7 +22,7 @@ function curPreview(v: CursorStyle): string {
 
 export function settingsScreen(): Screen {
   const el = h(`<section class="settings">
-    <div class="set-nav"><a data-sec="sound">音</a><a data-sec="look">見た目</a><a data-sec="cursor">カーソル</a><a data-sec="game">ゲーム</a><a data-sec="map">地図</a><a data-sec="data">データ</a></div>
+    <div class="set-nav"><a data-sec="sound">音</a><a data-sec="look">見た目</a><a data-sec="cursor">カーソル</a><a data-sec="game">ゲーム</a><a data-sec="map">地図</a><a data-sec="data">データ</a><a data-sec="danger" class="danger">危険ゾーン</a></div>
     <div class="set-body"></div>
   </section>`);
   const body = el.querySelector('.set-body') as HTMLElement;
@@ -110,8 +110,12 @@ export function settingsScreen(): Screen {
 
       <h3 id="sec-data">${icon('database')}データ</h3>
       ${backupSection()}
-      <div class="set-row"><div class="set-text"><h4>自己ベストをリセット</h4><p>保存されたすべての記録を削除します。</p></div><div class="set-opts"><button class="opt danger clear-pb">リセット</button></div></div>
-      <div class="set-row"><div class="set-text"><h4>設定をリセット</h4><p>すべての設定を初期値に戻します。</p></div><div class="set-opts"><button class="opt danger reset-cfg">リセット</button></div></div>
+
+      <h3 id="sec-danger" class="danger">${icon('alert')}危険ゾーン</h3>
+      <div class="danger-zone">
+        <div class="set-row"><div class="set-text"><h4>自己ベストをリセット</h4><p>保存されたすべての記録を削除します。元に戻せません（先に上の「保存」でファイルに残しておけば、読み込みで戻せます）。</p></div><div class="set-opts"><button class="opt danger clear-pb">${icon('trash')}リセット</button></div></div>
+        <div class="set-row"><div class="set-text"><h4>設定をリセット</h4><p>すべての設定を初期値に戻して、ページを再読み込みします。自己ベスト・覚えた・色分け・記憶メモはそのまま残ります。</p></div><div class="set-opts"><button class="opt danger reset-cfg">${icon('restart')}リセット</button></div></div>
+      </div>
     `;
   }
 
@@ -131,8 +135,16 @@ export function settingsScreen(): Screen {
     }
     if (t.closest('.src-clear')) { clearSourceCache(); toast('保存した結果を消しました'); return; }
     if (t.closest('.cur-img-clear')) { setConfig('cursorImage', ''); if (config.cursorStyle === 'image') setConfig('cursorStyle', 'default'); applyCursor(); render(); return; }
-    if (t.closest('.clear-pb')) { if (confirm('自己ベストをすべて削除しますか？')) { clearBests(); toast('自己ベストを削除しました'); } return; }
-    if (t.closest('.reset-cfg')) { if (confirm('設定をすべて初期値に戻しますか？')) resetConfig(); return; }
+    if (t.closest('.clear-pb')) {
+      void confirmDanger('自己ベストをリセットしますか？', '保存されたすべての記録が削除されます。この操作は元に戻せません。', '削除する')
+        .then((yes) => { if (yes) { clearBests(); toast('自己ベストを削除しました'); } });
+      return;
+    }
+    if (t.closest('.reset-cfg')) {
+      void confirmDanger('設定をリセットしますか？', 'すべての設定が初期値に戻り、ページを再読み込みします。この操作は元に戻せません。', 'リセットする')
+        .then((yes) => { if (yes) resetConfig(); });
+      return;
+    }
     const opt = t.closest('.opt') as HTMLElement | null;
     const rowEl = t.closest('.set-row') as HTMLElement | null;
     if (!opt || !rowEl?.dataset.key) return;

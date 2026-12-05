@@ -605,7 +605,22 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .set-row.wrap .opt { flex: 0 1 auto; }
 .opt:hover { background: var(--text-color); color: var(--bg-color); }
 .opt.active { background: var(--main-color); color: var(--bg-color); }
+.opt.danger { color: var(--error-color); display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; flex: 0 1 auto; }
 .opt.danger:hover { background: var(--error-color); color: var(--bg-color); }
+/* 危険ゾーン: the resets, last on the page, fenced off in the theme's error colour */
+.set-nav a.danger { color: var(--error-color); }
+.set-body h3.danger, .set-body h3.danger .icon { color: var(--error-color); }
+.danger-zone { border: 1px solid var(--error-color); border-radius: 0.85rem; padding: 0.2rem 1.2rem; }
+.danger-zone .set-row + .set-row { border-top: 1px solid var(--sub-alt-color); }
+.modal.danger-modal { width: min(440px, 92vw); text-align: center; padding: 1.6rem 1.6rem 1.3rem; }
+.danger-modal .dz-sign { display: grid; place-items: center; width: 3.6rem; height: 3.6rem; margin: 0 auto 0.8rem; border-radius: 50%;
+  background: color-mix(in srgb, var(--error-color) 16%, transparent); color: var(--error-color); }
+.danger-modal .dz-sign .icon { width: 1.9rem; height: 1.9rem; }
+.danger-modal h3 { margin: 0; font-weight: 400; font-family: var(--font-jp); color: var(--text-color); }
+.danger-modal p { margin: 0.6rem 0 0; color: var(--sub-color); font-size: 0.88rem; line-height: 1.6; font-family: var(--font-jp); }
+.danger-modal .modal-foot { justify-content: center; gap: 0.6rem; margin-top: 1.3rem; }
+.btn.danger { color: var(--error-color); }
+.btn.danger:hover, .btn.danger:focus-visible { background: var(--error-color); color: var(--bg-color); }
 .vol { flex: 1; accent-color: var(--main-color); }
 .vol-val { font-family: var(--mono); color: var(--sub-color); width: 3rem; text-align: right; }
 .theme-search {
