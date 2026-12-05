@@ -63,7 +63,7 @@ export function settingsScreen(): Screen {
         <div class="set-opts"><input type="range" class="vol" min="0" max="1" step="0.05" value="${config.volume}"><span class="vol-val">${Math.round(config.volume * 100)}%</span></div></div>
 
       <h3 id="sec-look">${icon('palette')}見た目</h3>
-      <div class="set-row wide" data-key="theme"><div class="set-text"><h4>テーマ</h4><p>monkeytype の ${THEME_NAMES.length} テーマ。ホバーでプレビュー、クリックで決定。<kbd>esc</kbd> のコマンドからも変更できます。</p></div>
+      <div class="set-row wide" data-key="theme"><div class="set-text"><h4>テーマ</h4><p>${THEME_NAMES.length} テーマ（monkeytype と tinted-theming から）。ホバーでプレビュー、クリックで決定。<kbd>esc</kbd> のコマンドからも変更できます。</p></div>
         <input class="theme-search" placeholder="テーマを検索…" value="${esc(themeFilter)}">
         <div class="theme-grid">${THEME_NAMES.filter((n) => n.includes(themeFilter.toLowerCase().replace(/ /g, '_'))).map((n) => {
           const t = THEMES[n];

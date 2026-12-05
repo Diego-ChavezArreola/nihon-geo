@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "data:map": "bash scripts/build-map.sh",
     "data:meta": "node scripts/build-data.mjs",
+    "data:themes": "node scripts/import-themes.mjs",
+    "data:palettes": "node scripts/build-palettes.mjs",
     "data:landmarks": "node scripts/fetch-landmarks.mjs",
     "data:landmarks:build": "node scripts/build-landmarks.mjs",
     "data:wiki": "node scripts/fetch-muni-wiki.mjs",

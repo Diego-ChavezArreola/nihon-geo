@@ -488,10 +488,22 @@ function contrast(a: RGB, b: RGB): number {
   return (Math.max(x, z) + 0.05) / (Math.min(x, z) + 0.05);
 }
 const css = (c: RGB, a = 1) => (a < 1 ? `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})` : `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`);
+/** Perceived distance between two colours (OKLab). */
+function deltaE(x: RGB, y: RGB): number {
+  const lab = (c: RGB) => {
+    const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+  };
+  const p = lab(x), q = lab(y);
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
 const ease = (t: number) => (t >= 1 ? 1 : 1 - Math.pow(1 - t, 3));
 
 interface Palette {
-  bg: RGB; sub: RGB; text: RGB; main: RGB; land: RGB; hover: RGB; dim: RGB;
+  bg: RGB; sub: RGB; text: RGB; main: RGB; err: RGB; land: RGB; hover: RGB; dim: RGB;
   correct: RGB; wrong: RGB; strike: RGB; revealed: RGB;
 }
 function readPalette(): Palette {
@@ -501,7 +513,7 @@ function readPalette(): Palette {
   const classic = document.documentElement.dataset.colors !== 'theme';
   const land = mix(sub, subAlt, 0.58);
   return {
-    bg, sub, text, main, land,
+    bg, sub, text, main, err, land,
     hover: mix(sub, text, 0.7),
     dim: mix(sub, subAlt, 0.22),
     correct: classic ? hex('#47b36b') : main,
@@ -1427,19 +1439,38 @@ export class MapView {
   }
   get layers(): LayerSet { return { ...this.layerSet }; }
 
-  /** Sea-floor tones from the theme: open ocean = the page; shelves lighter toward the land, trenches darker. */
+  /** Sea-floor tones from the theme: open ocean = the page; shelves lighter toward the land, trenches darker.
+   *  Where the theme's own steps would barely show (a sea and sub colour of nearly the same hue, a near-black
+   *  page), they are pushed until each band stands out: shelves toward the theme's lightest colour, trenches
+   *  toward its darkest (black on a dark theme, while that still shows). */
   private seaTones(): Record<string, RGB> {
     const p = this.pal;
-    const dark = (p.bg[0] * 0.3 + p.bg[1] * 0.59 + p.bg[2] * 0.11) < 128;
+    const lum = (c: RGB) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+    const dark = lum(p.bg) < 128;
     const T = mix(p.sub, p.main, 0.93); // the theme's grey with a whisper of its colour: calm, never muddy
-    const toward = (c: RGB, t: number) => mix(c, p.bg, t);
+    const own = [p.main, p.text, p.sub, p.err];
+    const lightest = own.reduce((a, c) => (lum(c) > lum(a) ? c : a));
+    const darkest = own.reduce((a, c) => (lum(c) < lum(a) ? c : a));
+    /** The first colour that, mixed into the sea (share `t`, at least `t0`, at most 0.7), stands `want` away from it. */
+    // a theme whose own steps show (past `weak`) keeps them; a faint one is lifted all the way to `want`
+    const step = (cands: RGB[], t0: number, weak: number, want: number): [RGB, number] => {
+      if (deltaE(cands[0], p.bg) * t0 >= weak) return [cands[0], t0];
+      for (const c of cands) {
+        const full = deltaE(c, p.bg);
+        if (full * 0.7 >= want) return [c, Math.max(t0, want / full)];
+      }
+      return [cands[0], t0];
+    };
+    const [hi, ts] = step([T, lightest], 0.14, 0.045, 0.1);
+    const [lo, td] = step(dark ? [[0, 0, 0], darkest, p.err] : [p.sub, darkest, p.err], dark ? 0.38 : 0.13, 0.045, 0.15);
+    const s = ts / 0.14, toward = (c: RGB, t: number) => mix(c, p.bg, t);
     return {
-      d0: dark ? toward([0, 0, 0], 0.22) : toward(p.sub, 0.07),
-      d1: dark ? toward([0, 0, 0], 0.38) : toward(p.sub, 0.13),
-      s4000: toward(T, 0.024),
-      s2000: toward(T, 0.06),
-      s1000: toward(T, 0.085),
-      s200: toward(T, 0.14),
+      d0: toward(lo, td * 0.58),
+      d1: toward(lo, td),
+      s4000: toward(hi, 0.024 * s),
+      s2000: toward(hi, 0.06 * s),
+      s1000: toward(hi, 0.085 * s),
+      s200: toward(hi, 0.14 * s),
       land: mix(p.land, p.bg, 0.45),
     };
   }
