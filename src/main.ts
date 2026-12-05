@@ -1,3 +1,4 @@
+import { version } from '../package.json'; // the footer's version (bump it in package.json)
 import '@fontsource/lexend-deca/300.css';
 import '@fontsource/lexend-deca/400.css';
 import '@fontsource/lexend-deca/600.css';
@@ -65,7 +66,7 @@ function shell(): void {
     <div class="right">
       <a href="https://github.com/monkeytypegame/monkeytype" target="_blank" rel="noopener" class="credit">inspired by monkeytype</a>
       <button class="theme-btn-footer">${icon('palette')}<span class="theme-name">${config.theme.replace(/_/g, ' ')}</span></button>
-      <span class="version">v1.0</span>
+      <span class="version">v${version.split('.').slice(0, 2).join('.')}</span>
     </div>
   </footer>`);
   app.append(header, main, footer);

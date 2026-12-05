@@ -372,7 +372,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     const cvName = COLOR_VIEWS.find(([v]) => v === view)![1].replace(/（.*$/, '');
     el.querySelector('.cv-label')!.textContent = view === 'none' ? '色分け' : `色分け：${cvName}`;
     el.querySelector('[data-t="colors"]')!.classList.toggle('active', view !== 'none');
-    el.querySelectorAll<HTMLElement>('.ex-cv').forEach((b) => b.classList.toggle('on', b.dataset.cv === view));
+    el.querySelectorAll<HTMLElement>('.ex-cv[data-cv]').forEach((b) => b.classList.toggle('on', b.dataset.cv === view));
   }
   function renderLegend(): void {
     legendEl.classList.toggle('hidden', view === 'none');
