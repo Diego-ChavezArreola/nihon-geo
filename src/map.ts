@@ -594,6 +594,8 @@ export class MapView {
   private vis = new Map<string, Vis>();
   private labels = new Set<Label>();
   private nameLabels = new Map<string, Label>();
+  /** Estimated on-screen size of each name label (px), for keeping them from overlapping. */
+  private nameBoxes = new Map<string, [number, number]>();
   private pal: Palette = readPalette();
   private brightContext = false;
   private hovered: string | null = null;
@@ -1056,15 +1058,19 @@ export class MapView {
     if (!this.frame) this.frame = requestAnimationFrame((now) => this.draw(now));
   }
 
-  /** Resting colour of a region: its learning-aid tint, a search highlight, or plain land. */
+  /** Resting colour of a region: its learning-aid tint, a search highlight, or plain land. While something is
+   *  highlighted, the highlighted places keep their own colour at full strength (the theme colour when they have
+   *  none) and everything else steps back to one quiet grey, so the picked places are the only colour on the map. */
   private baseOf(id: string, land: RGB): RGB {
     const t = this.tints.get(id);
     if (this.highlights.size) {
-      if (this.highlights.has(id)) return mix(this.pal.main, t ?? land, 0.75);
-      return t ? mix(t, this.pal.dim, 0.35) : land;
+      if (this.highlights.has(id)) return t ?? this.pal.main;
+      return this.restLand();
     }
     return t ?? land;
   }
+  /** Plain land: one step quieter while something is highlighted. */
+  private restLand(): RGB { return this.highlights.size ? mix(this.pal.land, this.pal.dim, 0.5) : this.pal.land; }
 
   private displayed(id: string, now: number, land: RGB): { c: RGB; busy: boolean } {
     const v = this.vis.get(id);
@@ -1136,7 +1142,7 @@ export class MapView {
     // 1) land, one fill per prefecture
     ctx.fillStyle = css(this.brightContext ? p.land : p.dim);
     for (const g of visible) if (g.ctxPath) { at(g.pref); ctx.fill(g.ctxPath); }
-    ctx.fillStyle = css(p.land);
+    ctx.fillStyle = css(this.restLand());
     for (const g of visible) if (g.regPath) { at(g.pref); ctx.fill(g.regPath); }
 
     // 2) regions with a colour / animation, then selected + hovered on top
@@ -1210,7 +1216,7 @@ export class MapView {
       specials.push({ group: g, id, color: [c[0] / 255, c[1] / 255, c[2] / 255, 1] });
     }
     const f = (c: RGB, a = 1): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, a];
-    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(p.land), border: f(p.bg), outline: f(p.sub, 0.9) };
+    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(this.restLand()), border: f(p.bg), outline: f(p.sub, 0.9) };
     const view = { k, x, y, dpr: this.dpr, w: this.glCanvas.width, h: this.glCanvas.height };
     this.glr!.render(view, visible, specials, colors);
     // the lens: the same scene again, real geography, zoomed in on the place, in a box in the corner
@@ -1790,7 +1796,19 @@ export class MapView {
     out.sort((a, b) => b.size - a.size);
     const keep = new Set<string>();
     const frag = document.createDocumentFragment();
-    for (const o of out.slice(0, 450)) {
+    // biggest places first; a name that would overlap one already placed waits until you zoom in
+    const placed: number[] = [];
+    const pad = 3;
+    for (const o of out) {
+      if (keep.size >= 450) break;
+      const [w, h] = this.nameBox(o.id);
+      const [ax, ay] = this.fwd(this.xfOf(o.pref), o.at);
+      const x = ax * k + this.t.x, y = ay * k + this.t.y - (o.pin ? 16 : 0);
+      const x0 = x - w / 2 - pad, x1 = x + w / 2 + pad, y0 = y - h / 2 - pad, y1 = y + h / 2 + pad;
+      let hit = false;
+      for (let i = 0; i < placed.length && !hit; i += 4) hit = x0 < placed[i + 2] && x1 > placed[i] && y0 < placed[i + 3] && y1 > placed[i + 1];
+      if (hit) continue;
+      placed.push(x0, y0, x1, y1);
       keep.add(o.id);
       let l = this.nameLabels.get(o.id);
       if (!l) {
@@ -1814,7 +1832,26 @@ export class MapView {
   refreshNames(): void {
     for (const l of this.nameLabels.values()) l.el.remove();
     this.nameLabels.clear();
+    this.nameBoxes.clear();
     this.renderNames();
+  }
+
+  /** Width and height of a name label, from its text (see .name-label in style.css): no layout needed. */
+  private nameBox(id: string): [number, number] {
+    let b = this.nameBoxes.get(id);
+    if (b) return b;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const html = this.nameHtml?.(id);
+    const kana = html ? [...html.matchAll(/<rt>(.*?)<\/rt>/g)].map((m) => m[1]).join('') : '';
+    if (kana) {
+      const base = html!.replace(/<rt>.*?<\/rt>/g, '').replace(/<[^>]+>/g, '');
+      b = [Math.max(base.length * 0.78, kana.length * 0.64) * rem + 2, (0.78 * 1.15 + 0.62 * 1.25) * rem];
+    } else {
+      const text = html !== undefined ? html.replace(/<[^>]+>/g, '') : this.nameFor?.(id) ?? id;
+      b = [text.length * 0.72 * rem + 2, 0.72 * 1.2 * rem];
+    }
+    this.nameBoxes.set(id, b);
+    return b;
   }
 
   private fadeName(l: Label): void {

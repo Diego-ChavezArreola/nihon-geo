@@ -11,7 +11,7 @@ import { toHiragana } from 'wanakana';
 import { learned, isLearned, setLearned, onLearnedChange, kindOf, categoryOf, type ListKind } from '../learn';
 import { studyList, type StudyList } from '../studylist';
 import type { GameSettings } from '../game';
-import { COLOR_VIEWS, PAINT, colorsFor, getPaint, setPaint, clearPaint, allPlaces, sameName, sameReading, type LegendEntry, type Place } from '../colorviews';
+import { COLOR_VIEWS, PAINT, paintColor, colorsFor, getPaint, setPaint, clearPaint, allPlaces, sameName, sameReading, type LegendEntry, type Place } from '../colorviews';
 import { ruby } from './play';
 import { prefSummary } from './home';
 import { openPrefPicker } from '../prefpicker';
@@ -330,16 +330,16 @@ export function exploreScreen(arg?: unknown): Screen {
     if (view === 'paint') {
       const n = Object.keys(getPaint()).filter((id) => map.hasRegion(id)).length;
       legendEl.innerHTML = `<div class="lg-title">${icon('brush')}自分で塗る <span class="dim">${n} か所</span></div>
-        <div class="lg-paint">${PAINT.map((c) => `<button class="lg-sw ${!erasing && c === brush ? 'on' : ''}" data-brush="${c}" style="--c:${c}" title="この色で塗る"></button>`).join('')}
+        <div class="lg-paint">${PAINT.map((c) => `<button class="lg-sw ${!erasing && c === brush ? 'on' : ''}" data-brush="${c}" style="--c:${paintColor(c)}" title="この色で塗る"></button>`).join('')}
           <button class="lg-erase ${erasing ? 'on' : ''}" title="消しゴム">${icon('eraser')}</button></div>
         <div class="lg-hint">クリックで塗る・同じ色をもう一度で消す</div>
-        <div class="lg-row-btns">${legend.filter((e) => e.ids.length).map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${e.key}"><i style="--c:${e.color}"></i>${e.ids.length}</button>`).join('')}
+        <div class="lg-row-btns">${legend.filter((e) => e.ids.length).map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${e.key}" style="--c:${e.color}"><i></i>${e.ids.length}</button>`).join('')}
           ${n ? '<button class="lg-clear">全部消す</button>' : ''}</div>`;
       return;
     }
     legendEl.innerHTML = `<div class="lg-title">${icon('palette')}${esc(COLOR_VIEWS.find(([v]) => v === view)![1])}</div>`
-      + legend.map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${esc(e.key)}" title="クリックでこの色の場所だけ強調"><i style="--c:${e.color}"></i><span>${esc(e.label)}</span><b>${e.ids.length}</b></button>`).join('')
-      + `<div class="lg-hint">項目をクリックでその場所だけ強調</div>`;
+      + legend.map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${esc(e.key)}" style="--c:${e.color}" title="${pickedLegend === e.key ? 'もう一度クリックで全部の色に戻す' : 'クリックでこの色の場所だけ表示'}"><i></i><span>${esc(e.label)}</span><b>${e.ids.length}</b></button>`).join('')
+      + `<div class="lg-hint">${pickedLegend ? 'もう一度クリックで全部の色に戻す' : '項目をクリックでその場所だけ表示'}</div>`;
   }
   function setView(v: ColorView): void {
     view = v;
@@ -354,6 +354,14 @@ export function exploreScreen(arg?: unknown): Screen {
     setPaint(id, erasing || cur === brush ? null : brush);
     applyColors();
   }
+  // the colours come from the theme: a new theme → recolour
+  let themeNow = document.documentElement.dataset.theme;
+  const themeWatch = new MutationObserver(() => {
+    if (document.documentElement.dataset.theme === themeNow) return;
+    themeNow = document.documentElement.dataset.theme;
+    if (view !== 'none') applyColors();
+  });
+  themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   legendEl.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     const sw = t.closest('[data-brush]') as HTMLElement | null;
@@ -624,6 +632,6 @@ export function exploreScreen(arg?: unknown): Screen {
       if (e.key === ' ' && selected) { playClick(); setLearned(selected, !isLearned(selected)); return true; }
       if (e.key === 'm' && cardOpen) { slot.querySelector<HTMLTextAreaElement>('.memo-text')?.focus(); return true; }
     },
-    destroy() { offLearned(); list?.destroy(); stopVoice(); map.destroy(); document.removeEventListener('pointerdown', closeColorMenu); },
+    destroy() { offLearned(); themeWatch.disconnect(); list?.destroy(); stopVoice(); map.destroy(); document.removeEventListener('pointerdown', closeColorMenu); },
   };
 }

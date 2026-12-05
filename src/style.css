@@ -195,12 +195,18 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .name-label {
   position: absolute; left: 0; top: 0; font-size: 0.72rem; color: var(--text-color); white-space: nowrap; font-family: var(--font-jp);
   text-shadow: 0 0 3px var(--bg-color), 0 0 3px var(--bg-color), 0 0 2px var(--bg-color);
+  line-height: 1.15;
   opacity: 0; transition: opacity 0.25s ease; will-change: transform;
 }
 .name-label.show { opacity: 1; }
-.name-label ruby, .map-label ruby, .q-name ruby, .ex-hit ruby { ruby-position: over; }
-.name-label rt { font-size: 0.55rem; color: var(--sub-color); }
-.map-label rt { font-size: 0.6rem; font-weight: 400; color: var(--sub-color); }
+.name-label ruby, .map-label ruby, .q-name ruby, .ex-hit ruby { ruby-position: over; ruby-align: center; }
+/* furigana: big enough to read, in the label's own colour, with a firm halo so it holds up on coloured places */
+.name-label rt {
+  font-size: 0.62rem; font-weight: 700; color: var(--text-color); letter-spacing: 0.02em; padding-bottom: 0.05rem;
+  text-shadow: 1px 0 0 var(--bg-color), -1px 0 0 var(--bg-color), 0 1px 0 var(--bg-color), 0 -1px 0 var(--bg-color), 0 0 3px var(--bg-color), 0 0 3px var(--bg-color);
+}
+.name-label:has(rt) { font-weight: 700; font-size: 0.78rem; }
+.map-label rt { font-size: 0.66rem; font-weight: 500; color: var(--sub-color); letter-spacing: 0.02em; padding-bottom: 0.08rem; }
 .map-label.recap { font-size: 0.78rem; padding: 0.18rem 0.5rem; border-color: var(--wrong); color: var(--wrong); }
 .map-label.recap small { color: var(--text-color); }
 .name-label.pin-name { color: var(--main-color); font-size: 0.68rem; }
@@ -886,16 +892,20 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
   display: flex; align-items: center; gap: 0.5rem; width: 100%; border: 0; background: none; color: var(--text-color); cursor: pointer;
   padding: 0.32rem 0.45rem; border-radius: 0.4rem; font-family: var(--font-jp); font-size: 0.8rem; text-align: left; transition: background 0.12s, opacity 0.12s;
 }
-.lg-item i { width: 0.85rem; height: 0.85rem; border-radius: 0.22rem; background: var(--c); flex: none; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2); }
+.lg-item i { width: 0.85rem; height: 0.85rem; border-radius: 0.22rem; background: var(--c); flex: none; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2); transition: transform 0.15s, box-shadow 0.15s; }
 .lg-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lg-item b { font-family: var(--mono); font-weight: 400; font-size: 0.74rem; color: var(--sub-color); }
 .lg-item:hover { background: var(--sub-alt-color); }
-.lg-item.on { background: var(--sub-alt-color); box-shadow: inset 3px 0 0 var(--c, var(--main-color)); }
-.ex-legend:has(.lg-item.on) .lg-item:not(.on) { opacity: 0.5; }
+/* the picked entry: tinted in its own colour, everything else in the legend steps back like the map does */
+.lg-item.on { background: color-mix(in srgb, var(--c) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 60%, transparent); font-weight: 700; }
+.lg-item.on i { transform: scale(1.12); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 35%, transparent); }
+.lg-item.on b { color: var(--c); font-weight: 700; }
+.ex-legend:has(.lg-item.on) .lg-item:not(.on) { opacity: 0.4; }
+.ex-legend:has(.lg-item.on) .lg-item:not(.on):hover { opacity: 0.85; }
 .lg-hint { font-size: 0.7rem; color: var(--sub-color); margin-top: 0.35rem; }
-.lg-paint { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
+.lg-paint { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
 .lg-sw {
-  width: 1.45rem; height: 1.45rem; border-radius: 50%; border: 2px solid transparent; background: var(--c); cursor: pointer; padding: 0;
+  width: 1.25rem; height: 1.25rem; border-radius: 50%; border: 2px solid transparent; background: var(--c); cursor: pointer; padding: 0;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); transition: transform 0.1s;
 }
 .lg-sw:hover { transform: scale(1.1); }
@@ -943,7 +953,7 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .ex-group span { color: var(--sub-color); font-size: 0.7rem; margin-left: auto; }
 .ex-hit b { font-weight: 400; }
 .ex-hit.diff b { color: #f2c037; }
-.ex-hit rt { font-size: 0.55rem; color: var(--sub-color); }
+.ex-hit rt { font-size: 0.62rem; color: var(--sub-color); }
 .ex-res-foot { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.5rem; border-top: 1px solid var(--sub-alt-color); flex: none; font-size: 0.7rem; }
 .ex-res-foot .dim { margin-left: auto; white-space: nowrap; }
 .ex-showmap {

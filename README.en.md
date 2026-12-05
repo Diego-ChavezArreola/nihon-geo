@@ -53,7 +53,7 @@ Each quiz has four modes (旗 is available for 県 and 市区町村 only):
 
 **Memo pad:** any number of memos per place (one for the name, one for the flag, one for the shape…). Double-click a tab to rename it. ⛶ opens a big canvas (`esc` to go back).
 
-**Free roam:** 🎨 色分け (`c`) colours municipalities by how their 市・区・町・村 is read (し / く / まち / ちょう / むら / そん), by type, by region, or by hand with your own palette. Click a legend entry to light up just those places. Search results are split into すべて / 同じ読み / 同じ名前 tabs (e.g. the 府中s that are read differently), can be limited to your study scope or the whole country, and light up on the map. Place cards link the **official website** (Wikidata), prefectures add **スーツ旅行** (Suit Travel) videos, and places sharing the name or reading are one click away.
+**Free roam:** 🎨 色分け (`c`) colours municipalities by how their 市・区・町・村 is read (し / く / まち / ちょう / むら / そん), by type, by region, or by hand. The colours are made from your theme. Click a legend entry to keep just those places in colour and grey out the rest (click again to go back). Search results are split into すべて / 同じ読み / 同じ名前 tabs (e.g. the 府中s that are read differently), can be limited to your study scope or the whole country, and light up on the map. Place cards link the **official website** (Wikidata), prefectures add **スーツ旅行** (Suit Travel) videos, and places sharing the name or reading are one click away.
 
 **Your data:** 設定 → データ saves settings, personal bests, ticks, colours and memos to one JSON file and loads it back, no account needed.
 

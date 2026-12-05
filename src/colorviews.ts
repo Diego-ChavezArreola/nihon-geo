@@ -10,24 +10,24 @@ export interface ColorResult { tints: Map<string, string>; legend: LegendEntry[]
 
 export const COLOR_VIEWS: [ColorView, string][] = [['none', 'なし'], ['suffix', '読み方（し・まち・ちょう…）'], ['type', '種別'], ['region', '地方'], ['paint', '自分で塗る']];
 
-const SUFFIX: { key: string; label: string; sub: string; color: string }[] = [
-  { key: 'し', label: '市（し）', sub: '市', color: '#4aa3df' },
-  { key: 'く', label: '区（く）', sub: '区', color: '#a06cd5' },
-  { key: 'まち', label: '町（まち）', sub: '町', color: '#47b36b' },
-  { key: 'ちょう', label: '町（ちょう）', sub: '町', color: '#f2c037' },
-  { key: 'むら', label: '村（むら）', sub: '村', color: '#f08c3a' },
-  { key: 'そん', label: '村（そん）', sub: '村', color: '#e0474f' },
+// Colours come from the theme (themePalette): the index says which hue of the set, so every theme gets its own look.
+const SUFFIX: { key: string; label: string; sub: string; c: number }[] = [
+  { key: 'し', label: '市（し）', sub: '市', c: 0 },
+  { key: 'く', label: '区（く）', sub: '区', c: 1 },
+  { key: 'まち', label: '町（まち）', sub: '町', c: 2 },
+  { key: 'ちょう', label: '町（ちょう）', sub: '町', c: 3 },
+  { key: 'むら', label: '村（むら）', sub: '村', c: 4 },
+  { key: 'そん', label: '村（そん）', sub: '村', c: 5 },
 ];
-const TYPE_MUNI: { key: string; label: string; color: string; test: (m: Muni) => boolean }[] = [
-  { key: 'designated', label: '政令指定都市', color: '#a06cd5', test: (m) => m.type === 'designated' || (m.type === 'ward' && !!m.cityCode) },
-  { key: 'city', label: '市', color: '#4aa3df', test: (m) => m.type === 'city' },
-  { key: 'special', label: '特別区（東京23区）', color: '#e05fa0', test: (m) => m.type === 'special' },
-  { key: 'town', label: '町', color: '#47b36b', test: (m) => m.type === 'town' },
-  { key: 'village', label: '村', color: '#f08c3a', test: (m) => m.type === 'village' },
+const TYPE_MUNI: { key: string; label: string; c: number; test: (m: Muni) => boolean }[] = [
+  { key: 'designated', label: '政令指定都市', c: 4, test: (m) => m.type === 'designated' || (m.type === 'ward' && !!m.cityCode) },
+  { key: 'city', label: '市', c: 0, test: (m) => m.type === 'city' },
+  { key: 'special', label: '特別区（東京23区）', c: 3, test: (m) => m.type === 'special' },
+  { key: 'town', label: '町', c: 1, test: (m) => m.type === 'town' },
+  { key: 'village', label: '村', c: 2, test: (m) => m.type === 'village' },
 ];
-const TYPE_PREF: Record<string, [string, string]> = { 都: ['都', '#e0474f'], 道: ['道', '#4aa3df'], 府: ['府', '#a06cd5'], 県: ['県', '#47b36b'] };
+const TYPE_PREF: Record<string, [string, number]> = { 都: ['都', 0], 道: ['道', 1], 府: ['府', 2], 県: ['県', 3] };
 const PREF_READ: Record<string, string> = { 都: 'と', 道: 'どう', 府: 'ふ', 県: 'けん' };
-const REGION_COLORS = ['#4aa3df', '#47b36b', '#f2c037', '#f08c3a', '#e0474f', '#a06cd5', '#e05fa0', '#3fc1b0'];
 
 /** Colours for `view` on the given layer ('pref' | 'muni'); `ids` = the regions on the map. */
 export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: string[]): ColorResult {
@@ -42,38 +42,41 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
   if (view === 'none') return { tints, legend };
   if (view === 'paint') {
     const paint = getPaint();
-    for (const c of PAINT) entry(c, '', c);
-    for (const id of ids) { const c = paint[id]; if (c) put(id, entry(c, '', c)); }
+    for (const c of PAINT) entry(c, '', paintColor(c));
+    for (const id of ids) { const c = paint[id]; if (c) put(id, entry(c, '', paintColor(c))); }
     return { tints, legend };
   }
   const muniLayer = layer === 'muni';
   if (view === 'suffix') {
-    if (muniLayer) for (const s of SUFFIX) entry(s.key, s.label, s.color, s.sub);
+    const pal = muniLayer ? themePalette(SUFFIX.length) : themePalette(4);
+    if (muniLayer) for (const s of SUFFIX) entry(s.key, s.label, pal[s.c], s.sub);
     for (const id of ids) {
       if (!muniLayer) {
         const k = db.prefByCode.get(id)?.name.slice(-1) ?? '';
-        if (TYPE_PREF[k]) put(id, entry(k, `${k}（${PREF_READ[k]}）`, TYPE_PREF[k][1]));
+        if (TYPE_PREF[k]) put(id, entry(k, `${k}（${PREF_READ[k]}）`, pal[TYPE_PREF[k][1]]));
         continue;
       }
       const m = db.muniByCode.get(id);
       const s = m && SUFFIX.find((x) => x.key === m.suffixKana);
-      if (s) put(id, entry(s.key, s.label, s.color, s.sub));
+      if (s) put(id, entry(s.key, s.label, pal[s.c], s.sub));
     }
   } else if (view === 'type') {
-    if (muniLayer) for (const t of TYPE_MUNI) entry(t.key, t.label, t.color);
+    const pal = muniLayer ? themePalette(TYPE_MUNI.length) : themePalette(4);
+    if (muniLayer) for (const t of TYPE_MUNI) entry(t.key, t.label, pal[t.c]);
     for (const id of ids) {
       if (!muniLayer) {
         const k = db.prefByCode.get(id)?.name.slice(-1) ?? '';
         const t = TYPE_PREF[k];
-        if (t) put(id, entry(k, t[0], t[1]));
+        if (t) put(id, entry(k, t[0], pal[t[1]]));
         continue;
       }
       const m = db.muniByCode.get(id);
       const t = m && TYPE_MUNI.find((x) => x.test(m));
-      if (t) put(id, entry(t.key, t.label, t.color));
+      if (t) put(id, entry(t.key, t.label, pal[t.c]));
     }
   } else if (view === 'region') {
-    db.regions.forEach(([r], i) => entry(r, r, REGION_COLORS[i % REGION_COLORS.length]));
+    const pal = themePalette(db.regions.length);
+    db.regions.forEach(([r], i) => entry(r, r, pal[i]));
     const regionOf = new Map<string, string>();
     for (const [r, codes] of db.regions) for (const c of codes) regionOf.set(c, r);
     for (const id of ids) {
@@ -86,13 +89,72 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
   return { tints, legend: legend.filter((e) => e.ids.length || (muniLayer && (view === 'suffix' || view === 'type'))) };
 }
 
+// ---------------------------------------------------------------- theme colours
+type Lab = [number, number, number];
+const toLin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toSrgb = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+function oklab(hex: string): Lab {
+  let h = hex.trim().replace('#', '');
+  if (h.length === 3) h = h.split('').map((x) => x + x).join('');
+  const n = parseInt(h.slice(0, 6), 16) || 0;
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => toLin(v / 255));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+/** sRGB of an OKLCH colour, or null when it is outside the screen's gamut. */
+function rgbOf(L: number, C: number, hue: number): [number, number, number] | null {
+  const a = C * Math.cos(hue), b = C * Math.sin(hue);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+  if (rgb.some((v) => v < -0.0005 || v > 1.0005)) return null;
+  return rgb.map((v) => Math.round(Math.max(0, Math.min(1, toSrgb(v))) * 255)) as [number, number, number];
+}
+const hexOf = (c: [number, number, number]) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+const themeVar = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888888';
+/** `n` colours that belong to the current theme: the theme's main colour first, then hues spread evenly around the
+ *  wheel from it, all equally light (bright on dark themes, deeper on light ones) so none shouts louder than another. */
+export function themePalette(n: number): string[] {
+  const [mL, ma, mb] = oklab(themeVar('--main-color'));
+  const dark = oklab(themeVar('--bg-color'))[0] < 0.6;
+  const mC = Math.hypot(ma, mb);
+  const L = dark ? Math.max(0.64, Math.min(0.72, mL)) : Math.max(0.58, Math.min(0.68, mL));
+  const C0 = Math.max(0.08, Math.min(0.125, mC));
+  const h0 = mC < 0.04 ? 4.3 : Math.atan2(mb, ma); // a grey main colour has no hue: start from blue
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const hue = h0 + (i * 2 * Math.PI) / n;
+    let C = C0, c = rgbOf(L, C, hue);
+    while (!c && C > 0.02) c = rgbOf(L, (C -= 0.005), hue); // pull the chroma in until the screen can show it
+    out.push(hexOf(c ?? rgbOf(L, 0, hue) ?? [128, 128, 128]));
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- hand painting
-export const PAINT = ['#e0474f', '#f08c3a', '#f2c037', '#47b36b', '#3fc1b0', '#4aa3df', '#a06cd5', '#e05fa0', '#8a8f98'];
+/** Paint colours are stored as slots (p0…p8) so they follow the theme: eight hues and a neutral. */
+export const PAINT = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'];
+export function paintColor(slot: string): string {
+  const i = PAINT.indexOf(slot);
+  if (i < 0) return slot.startsWith('#') ? slot : '#888888';
+  return i === 8 ? themeVar('--sub-color') : themePalette(8)[i];
+}
+// before slots: the fixed colours, in slot order
+const OLD_PAINT = ['#e0474f', '#f08c3a', '#f2c037', '#47b36b', '#3fc1b0', '#4aa3df', '#a06cd5', '#e05fa0', '#8a8f98'];
 const PAINT_KEY = 'nihongeo-paint';
 let paintCache: Record<string, string> | null = null;
 export function getPaint(): Record<string, string> {
-  if (!paintCache) { try { paintCache = JSON.parse(localStorage.getItem(PAINT_KEY) || '{}'); } catch { paintCache = {}; } }
-  return paintCache!;
+  if (!paintCache) {
+    try { paintCache = JSON.parse(localStorage.getItem(PAINT_KEY) || '{}') as Record<string, string>; } catch { paintCache = {}; }
+    for (const [id, c] of Object.entries(paintCache)) {
+      const i = OLD_PAINT.indexOf(c.toLowerCase());
+      if (c.startsWith('#')) paintCache[id] = i >= 0 ? PAINT[i] : 'p8';
+    }
+  }
+  return paintCache;
 }
 export function setPaint(id: string, color: string | null): void {
   const p = getPaint();
