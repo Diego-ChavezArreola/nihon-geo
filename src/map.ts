@@ -481,6 +481,12 @@ function hex(c: string): RGB {
   return Number.isNaN(n) ? [128, 128, 128] : [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] * t + b[0] * (1 - t), a[1] * t + b[1] * (1 - t), a[2] * t + b[2] * (1 - t)];
+/** WCAG contrast between two colours (1…21). */
+function contrast(a: RGB, b: RGB): number {
+  const y = (c: RGB) => { const f = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const x = y(a), z = y(b);
+  return (Math.max(x, z) + 0.05) / (Math.min(x, z) + 0.05);
+}
 const css = (c: RGB, a = 1) => (a < 1 ? `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})` : `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`);
 const ease = (t: number) => (t >= 1 ? 1 : 1 - Math.pow(1 - t, 3));
 
@@ -518,6 +524,15 @@ interface Item { def: RegionDef; layer: 'context' | 'regions' | 'outlines' }
 interface Group { pref: string; level: Level | null; want: Level; bounds: Bounds; context: Item[]; regions: Item[]; outlines: Item[]; ctxPath?: Path2D; regPath?: Path2D; gl?: GLGroup }
 /** `at` is in map units before any inset shift; `pref` picks up the shift of an inset prefecture. */
 interface Label { el: HTMLDivElement; at: [number, number]; pref?: string; id?: string; timer?: number; ms?: number; gone?: boolean }
+/** A place name on the map canvas: where it is, and when it started fading in (born) or out (gone). */
+interface NameShown { at: [number, number]; pref?: string; pin: boolean; born: number; gone: number }
+/** A name pre-rendered once (text + halo) at the screen's pixel density; w / h in CSS px. */
+interface NameSprite { img: HTMLCanvasElement; w: number; h: number }
+/** How a name is set (fonts, measured size): cheap, so every candidate gets one; the image is only drawn for the shown. */
+interface NameLook { name: string; kana: string; nameFont: string; kanaFont: string; spacing: string; pref: boolean; lh: number; kh: number; w: number; h: number }
+const SPRITES_PER_FRAME = 8; // new name images drawn per frame at most (the rest fade in a frame or two later)
+const NAME_IN = 220, NAME_OUT = 160; // fade in / out (ms)
+const NAME_HALO = 4; // px kept around every name for its soft glow (in the land's colour, so it lifts the letters off borders and fills without a hard outline)
 interface Pin extends PinDef { px: number; py: number }
 /** Clickable sea around an island group: hull polygon (x, y pairs, map units). */
 interface Zone { id: string; poly: number[]; b: Bounds }
@@ -593,9 +608,20 @@ export class MapView {
   private pins = new Map<string, Pin>();
   private vis = new Map<string, Vis>();
   private labels = new Set<Label>();
-  private nameLabels = new Map<string, Label>();
-  /** Estimated on-screen size of each name label (px), for keeping them from overlapping. */
-  private nameBoxes = new Map<string, [number, number]>();
+  /** Place names (自由探索), drawn on the 2D canvas: no DOM, so any number of them pans and zooms smoothly. */
+  private names = new Map<string, NameShown>();
+  private sprites = new Map<string, NameSprite>();
+  private looks = new Map<string, NameLook>();
+  private lastSprite = new Map<string, NameSprite>(); // each name's latest image, shown while a new one waits its turn
+  private nameFam = 'sans-serif';
+  private spriteBudget = 0; // what the place names left of this frame's budget, for the landmark names
+  private spriteKey = '';
+  /** typical side of one region of the scene (map units), for how firm the borders are drawn */
+  private regionSide = 0;
+  /** glyphs already asked of the web font (canvas text does not load fonts by itself) */
+  private fontAsked = new Set<string>();
+  private fontNeed = new Map<string, string>();
+  private fontTimer = 0;
   private pal: Palette = readPalette();
   private brightContext = false;
   private hovered: string | null = null;
@@ -643,8 +669,8 @@ export class MapView {
   onUserMove?: () => void;
   tooltipText?: (id: string) => string;
   nameFor?: (id: string) => string;
-  /** HTML for a name label (furigana); undefined → plain nameFor */
-  nameHtml?: (id: string) => string | undefined;
+  /** Furigana drawn over a place name; undefined → none */
+  nameKana?: (id: string) => string | undefined;
 
   constructor(parent: HTMLElement) {
     geo();
@@ -676,7 +702,8 @@ export class MapView {
       .filter((e: MouseEvent & WheelEvent) => !this.locked && (!e.ctrlKey || e.type === 'wheel') && !e.button)
       // camera moves: pivot zoom / straight glide / gentle fly (see cameraPath), never d3's big swoop for short hops
       .interpolate(((a: View, b: View) => cameraPath(a, b).at) as never)
-      .on('start', (e) => { this.moving = true; this.root.classList.add('moving'); if (e.sourceEvent) this.onUserMove?.(); })
+      // the hover tooltip sits in screen space: hide it as soon as the map moves, or it drifts off its place
+      .on('start', (e) => { this.moving = true; this.root.classList.add('moving'); this.tooltip.classList.remove('show'); if (e.sourceEvent) this.onUserMove?.(); })
       .on('zoom', (e) => this.onZoom(e.transform))
       .on('end', () => { this.moving = false; this.root.classList.remove('moving'); this.scheduleLOD(); });
     this.sel.call(this.zoom).on('dblclick.zoom', null);
@@ -705,7 +732,7 @@ export class MapView {
     this.ro.observe(this.root);
     if (import.meta.env.DEV) (window as unknown as { __map: MapView }).__map = this; // perf debugging
     // theme / colour-mode changes → new palette
-    this.mo = new MutationObserver(() => { this.pal = readPalette(); this.invalidate(); });
+    this.mo = new MutationObserver(() => { this.pal = readPalette(); this.checkSprites(); this.invalidate(); });
     this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-colors', 'class'] });
   }
 
@@ -894,6 +921,7 @@ export class MapView {
     const w = this.root.clientWidth, h = this.root.clientHeight;
     if (!w || !h) return;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.checkSprites();
     this.cw = w;
     this.ch = h;
     this.canvas.width = Math.round(w * this.dpr);
@@ -921,6 +949,7 @@ export class MapView {
     this.groups = new Map();
     this.buildQ.clear();
     this.regionDefs.clear();
+    this.regionSide = 0;
     this.pins.clear();
     this.clearLabels();
     this.hovered = null;
@@ -1069,6 +1098,18 @@ export class MapView {
     }
     return t ?? land;
   }
+  /** Border colour: the background colour once places are a good size on screen; while they are tiny (all 1,741
+   *  municipalities at once) the lines blend halfway into the land, so the map reads as shapes, not a web of lines. */
+  private borderColor(): RGB {
+    if (!this.regionSide) {
+      const gs = geo();
+      let a = 0;
+      for (const def of this.regionDefs.values()) a += gs.mainArea(def);
+      this.regionSide = Math.sqrt(a / Math.max(1, this.regionDefs.size)) || 1;
+    }
+    const t = Math.max(0, Math.min(1, (this.regionSide * this.t.k - 10) / 34));
+    return mix(this.pal.bg, this.restLand(), 0.3 + 0.7 * t);
+  }
   /** Plain land: one step quieter while something is highlighted. */
   private restLand(): RGB { return this.highlights.size ? mix(this.pal.land, this.pal.dim, 0.5) : this.pal.land; }
 
@@ -1159,7 +1200,7 @@ export class MapView {
     }
 
     // 3) borders
-    ctx.strokeStyle = css(p.bg);
+    ctx.strokeStyle = css(this.borderColor());
     lw = 0.6 * px;
     for (const g of visible) if (g.ctxPath) { at(g.pref); ctx.stroke(g.ctxPath); }
     lw = 0.8 * px;
@@ -1172,8 +1213,10 @@ export class MapView {
     }
     if (clipped) ctx.restore();
 
-    // 4) pins, inset frame, sea zones, arrows (screen space)
+    // 4) names, pins, inset frame, arrows (screen space)
+    busy = this.drawNames(now, false) || busy;
     busy = this.drawPins(now) || busy;
+    busy = this.drawNames(now, true) || busy;
     this.drawOverlay2D();
     if (busy) this.invalidate();
   }
@@ -1216,7 +1259,7 @@ export class MapView {
       specials.push({ group: g, id, color: [c[0] / 255, c[1] / 255, c[2] / 255, 1] });
     }
     const f = (c: RGB, a = 1): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, a];
-    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(this.restLand()), border: f(p.bg), outline: f(p.sub, 0.9) };
+    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(this.restLand()), border: f(this.borderColor()), outline: f(p.sub, 0.9) };
     const view = { k, x, y, dpr: this.dpr, w: this.glCanvas.width, h: this.glCanvas.height };
     this.glr!.render(view, visible, specials, colors);
     // the lens: the same scene again, real geography, zoomed in on the place, in a box in the corner
@@ -1232,7 +1275,9 @@ export class MapView {
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    busy = this.drawNames(now, false) || busy;
     busy = this.drawPins(now) || busy;
+    busy = this.drawNames(now, true) || busy;
     this.drawOverlay2D();
     if (busy) this.invalidate();
   }
@@ -1337,6 +1382,7 @@ export class MapView {
     if (this.pins.size) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const s = Math.min(1, 0.5 + 0.1 * (k / this.k0));
+      const small = k / this.k0 < 3; // zoomed out: plain dots, so a country of pins doesn't read as clutter
       for (const [id, pin] of this.pins) {
         const sx = pin.px * k + x, sy = pin.py * k + y;
         if (sx < -20 || sy < -20 || sx > this.cw + 20 || sy > this.ch + 20) continue;
@@ -1347,6 +1393,16 @@ export class MapView {
         const hov = id === this.hovered && !colored;
         let scale = s;
         if (v?.pop) scale *= 1 + 0.8 * (1 - Math.min(1, (now - v.pop) / 450));
+        if (small && !colored && !hov && !v?.pop) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 2.6, 0, Math.PI * 2);
+          ctx.fillStyle = css(p.sub);
+          ctx.fill();
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = css(p.bg, 0.8);
+          ctx.stroke();
+          continue;
+        }
         ctx.beginPath();
         ctx.arc(sx, sy, 7 * scale, 0, Math.PI * 2);
         ctx.fillStyle = css(colored ? c : p.bg);
@@ -1400,9 +1456,8 @@ export class MapView {
     const insetMoved = this.insetPref && this.insetF(t.k) !== this.insetF(this.t.k);
     this.t = t;
     for (const l of this.labels) this.placeLabel(l);
-    for (const l of this.nameLabels.values()) this.placeLabel(l);
-    // names follow the map while it moves; which ones are shown is refreshed a few times a second
-    if (this.showNames && this.moving && performance.now() - this.namesAt > 140) this.renderNames();
+    // names are drawn with the map every frame; which ones are shown is refreshed several times a second
+    if (this.showNames && this.moving && performance.now() - this.namesAt > 90) this.renderNames();
     if (insetMoved) this.hovered = null;
     this.invalidate();
   }
@@ -1753,8 +1808,8 @@ export class MapView {
   clearLabels(): void {
     for (const l of this.labels) { clearTimeout(l.timer); l.el.remove(); }
     this.labels.clear();
-    for (const l of this.nameLabels.values()) l.el.remove();
-    this.nameLabels.clear();
+    this.names.clear();
+    this.invalidate();
   }
 
   setShowNames(on: boolean): void {
@@ -1762,29 +1817,47 @@ export class MapView {
     this.renderNames();
   }
 
-  /** Permanent name labels (自由探索). Kept by place: names that stay on screen just move with the map; names
-   *  that come or go fade in / out, so a drag never blanks them. */
+  /** Place names (自由探索), like a road map: the biggest places get their name first, a name that would crowd
+   *  one already placed waits until you zoom in, and names fade in and out instead of popping. */
   renderNames(): void {
-    this.namesAt = performance.now();
+    const now = performance.now();
+    this.namesAt = now;
     if (!this.showNames) {
-      for (const l of this.nameLabels.values()) this.fadeName(l);
-      this.nameLabels.clear();
+      for (const n of this.names.values()) n.gone ||= now;
+      this.invalidate();
       return;
     }
     const gs = geo();
     const k = this.t.k;
     const out: { id: string; at: [number, number]; pref?: string; size: number; pin?: boolean }[] = [];
-    const m = 40; // keep names just off screen so they are already there when panned in
+    const m = 60; // names just off screen are placed too, so they are already there when panned in
     for (const [id, def] of this.regionDefs) {
       const o = this.xfOf(def.pref);
       const side = Math.sqrt(gs.mainArea(def)) * k * o[2];
-      if (side < 34) continue;
+      if (side < 30) continue;
       const c = gs.center(def);
       const [cx, cy] = this.fwd(o, c);
       const x = cx * k + this.t.x, y = cy * k + this.t.y;
       if (this.outsideInset(def.pref, x, y)) continue;
       if (x < -m || y < -m || x > this.cw + m || y > this.ch + m) continue;
       out.push({ id, at: c, pref: def.pref, size: side });
+    }
+    // zoomed out on the municipality layer the towns are too small to name: the prefectures carry the map until then
+    const first: string | undefined = this.regionDefs.keys().next().value;
+    if (first && first.length > 2 && k / this.k0 < 3) {
+      const prefs = new Set<string>();
+      for (const def of this.regionDefs.values()) prefs.add(def.pref);
+      for (const code of prefs) {
+        const def = prefDef(code);
+        const o = this.xfOf(code);
+        const side = Math.sqrt(gs.mainArea(def)) * k * o[2];
+        if (side < 22) continue;
+        const c = gs.center(def);
+        const [cx, cy] = this.fwd(o, c);
+        const x = cx * k + this.t.x, y = cy * k + this.t.y;
+        if (this.outsideInset(code, x, y) || x < -m || y < -m || x > this.cw + m || y > this.ch + m) continue;
+        out.push({ id: code, at: c, pref: code, size: side + 1e4 }); // before any town
+      }
     }
     if (k / this.k0 >= 4) {
       for (const [id, p] of this.pins) {
@@ -1795,68 +1868,189 @@ export class MapView {
     }
     out.sort((a, b) => b.size - a.size);
     const keep = new Set<string>();
-    const frag = document.createDocumentFragment();
-    // biggest places first; a name that would overlap one already placed waits until you zoom in
     const placed: number[] = [];
-    const pad = 3;
+    const gap = 5; // px of air between two names
     for (const o of out) {
-      if (keep.size >= 450) break;
-      const [w, h] = this.nameBox(o.id);
+      if (keep.size >= 320) break;
+      const s = this.look(o.id, !!o.pin);
+      const w = s.w - NAME_HALO * 2, h = s.h - NAME_HALO * 2;
+      // a place carries its name only once it is roughly as wide as the name
+      if (!o.pin && o.size < w * 0.6) continue;
       const [ax, ay] = this.fwd(this.xfOf(o.pref), o.at);
-      const x = ax * k + this.t.x, y = ay * k + this.t.y - (o.pin ? 16 : 0);
-      const x0 = x - w / 2 - pad, x1 = x + w / 2 + pad, y0 = y - h / 2 - pad, y1 = y + h / 2 + pad;
+      const x = ax * k + this.t.x, y = ay * k + this.t.y - (o.pin ? 18 : 0);
+      const x0 = x - w / 2 - gap, x1 = x + w / 2 + gap, y0 = y - h / 2 - gap / 2, y1 = y + h / 2 + gap / 2;
       let hit = false;
       for (let i = 0; i < placed.length && !hit; i += 4) hit = x0 < placed[i + 2] && x1 > placed[i] && y0 < placed[i + 3] && y1 > placed[i + 1];
       if (hit) continue;
       placed.push(x0, y0, x1, y1);
       keep.add(o.id);
-      let l = this.nameLabels.get(o.id);
-      if (!l) {
-        const el = document.createElement('div');
-        el.className = 'name-label' + (o.pin ? ' pin-name' : '');
-        const html = this.nameHtml?.(o.id);
-        if (html !== undefined) el.innerHTML = html;
-        else el.textContent = this.nameFor?.(o.id) ?? o.id;
-        frag.append(el);
-        l = { el, at: o.at, pref: o.pref, id: o.id };
-        this.nameLabels.set(o.id, l);
-        requestAnimationFrame(() => l!.el.classList.add('show'));
+      const n = this.names.get(o.id);
+      if (!n) this.names.set(o.id, { at: o.at, pref: o.pref, pin: !!o.pin, born: now, gone: 0 });
+      else if (n.gone) {
+        // coming back while fading out: fade in again from where it is
+        const a = Math.max(0, 1 - (now - n.gone) / NAME_OUT);
+        n.gone = 0;
+        n.born = now - a * NAME_IN;
       }
-      this.placeLabel(l);
     }
-    this.overlay.append(frag);
-    for (const [id, l] of this.nameLabels) if (!keep.has(id)) { this.fadeName(l); this.nameLabels.delete(id); }
+    for (const [id, n] of this.names) if (!keep.has(id) && !n.gone) n.gone = now;
+    this.invalidate();
   }
 
-  /** Redraw every name label's text (after the furigana toggle, say). */
+  /** Redraw every name (after the furigana toggle, say). */
   refreshNames(): void {
-    for (const l of this.nameLabels.values()) l.el.remove();
-    this.nameLabels.clear();
-    this.nameBoxes.clear();
+    this.clearNameImages();
     this.renderNames();
   }
-
-  /** Width and height of a name label, from its text (see .name-label in style.css): no layout needed. */
-  private nameBox(id: string): [number, number] {
-    let b = this.nameBoxes.get(id);
-    if (b) return b;
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const html = this.nameHtml?.(id);
-    const kana = html ? [...html.matchAll(/<rt>(.*?)<\/rt>/g)].map((m) => m[1]).join('') : '';
-    if (kana) {
-      const base = html!.replace(/<rt>.*?<\/rt>/g, '').replace(/<[^>]+>/g, '');
-      b = [Math.max(base.length * 0.78, kana.length * 0.64) * rem + 2, (0.78 * 1.15 + 0.62 * 1.25) * rem];
-    } else {
-      const text = html !== undefined ? html.replace(/<[^>]+>/g, '') : this.nameFor?.(id) ?? id;
-      b = [text.length * 0.72 * rem + 2, 0.72 * 1.2 * rem];
-    }
-    this.nameBoxes.set(id, b);
-    return b;
+  private clearNameImages(): void {
+    this.sprites.clear();
+    this.looks.clear();
+    this.lastSprite.clear();
   }
 
-  private fadeName(l: Label): void {
-    l.el.classList.remove('show');
-    window.setTimeout(() => l.el.remove(), 250);
+  /** Names on the 2D canvas: each a pre-rendered image put down on whole device pixels (crisp at any zoom).
+   *  `pins` = the landmark names, drawn above the pins; place names go under them. */
+  private drawNames(now: number, pins: boolean): boolean {
+    if (!this.names.size) return false;
+    const ctx = this.ctx, dpr = this.dpr;
+    const { k, x, y } = this.t;
+    let busy = false;
+    let budget = pins ? this.spriteBudget : SPRITES_PER_FRAME;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    for (const [id, n] of this.names) {
+      if (n.pin !== pins) continue;
+      let a = n.gone ? 1 - (now - n.gone) / NAME_OUT : (now - n.born) / NAME_IN;
+      if (n.gone && a <= 0) { this.names.delete(id); continue; }
+      if (a < 1) busy = true;
+      const lk = this.look(id, n.pin);
+      const [ax, ay] = this.fwd(this.xfOf(n.pref), n.at);
+      const sx = ax * k + x, sy = ay * k + y - (n.pin ? 18 : 0);
+      if (sx + lk.w < 0 || sy + lk.h < 0 || sx - lk.w > this.cw || sy - lk.h > this.ch) continue;
+      if (n.pref && this.outsideInset(n.pref, sx, sy)) continue;
+      let s = this.sprite(id, n.pin, false);
+      if (!s && budget > 0) { budget--; s = this.sprite(id, n.pin, true); }
+      else if (!s) {
+        // only a few new images per frame, so zooming into a new area never stalls on a burst of new names: until
+        // its turn a name keeps its old image (its fill just changed), or waits to fade in
+        busy = true;
+        s = this.lastSprite.get(id);
+        if (!s) { if (!n.gone) n.born = now; continue; }
+      }
+      a = a <= 0 ? 0 : a >= 1 ? 1 : a * a * (3 - 2 * a);
+      ctx.globalAlpha = a;
+      ctx.drawImage(s.img, Math.round(sx * dpr - s.img.width / 2), Math.round(sy * dpr - s.img.height / 2));
+    }
+    ctx.globalAlpha = 1;
+    if (!pins) this.spriteBudget = budget;
+    return busy;
+  }
+
+  /** The look of the names depends on the theme, font and pixel density: when any of them changes, re-render. */
+  private checkSprites(): void {
+    const fam = getComputedStyle(document.documentElement).getPropertyValue('--font-jp').trim() || 'sans-serif';
+    const key = [this.pal.text, this.pal.land, this.pal.main].join() + this.dpr + fam;
+    if (key === this.spriteKey) return;
+    this.spriteKey = key;
+    this.nameFam = fam;
+    this.clearNameImages();
+    if (this.names.size) this.renderNames();
+  }
+
+  /** How a name is set: furigana (small, quieter) over the name, medium weight. Prefectures are the biggest (and
+   *  spaced out), then cities, then towns and villages. */
+  private look(id: string, pin: boolean): NameLook {
+    let l = this.looks.get(id);
+    if (l) return l;
+    const fam = this.nameFam;
+    const name = this.nameFor?.(id) ?? id;
+    const kana = this.nameKana?.(id) ?? '';
+    const pref = !pin && id.length === 2;
+    const size = pin ? 11.5 : pref ? 14 : name.endsWith('市') ? 12.5 : 12;
+    const ks = Math.round(size * 0.7 * 2) / 2;
+    const nameFont = `500 ${size}px ${fam}`, kanaFont = `500 ${ks}px ${fam}`;
+    const spacing = pref ? '0.12em' : '0px';
+    this.needFont(nameFont, name);
+    if (kana) this.needFont(kanaFont, kana);
+    const mc = this.hit;
+    mc.font = nameFont;
+    mc.letterSpacing = spacing;
+    const nw = mc.measureText(name).width;
+    mc.letterSpacing = '0px';
+    mc.font = kanaFont;
+    const kw = kana ? mc.measureText(kana).width : 0;
+    const lh = size * 1.2, kh = kana ? ks * 1.2 : 0;
+    l = { name, kana, nameFont, kanaFont, spacing, pref, lh, kh, w: Math.ceil(Math.max(nw, kw) + NAME_HALO * 2 + 2), h: Math.ceil(lh + kh + NAME_HALO * 2) };
+    this.looks.set(id, l);
+    return l;
+  }
+
+  /** A name as an image, softly glowing in the colour of the place under it (so it reads over borders and fills
+   *  without a hard outline), the text eased a little toward the land: easy on the eyes. Landmarks in the theme colour.
+   *  With `make` false, only an image already drawn. */
+  private sprite(id: string, pin: boolean, make: true): NameSprite;
+  private sprite(id: string, pin: boolean, make: boolean): NameSprite | undefined;
+  private sprite(id: string, pin: boolean, make: boolean): NameSprite | undefined {
+    const p = this.pal;
+    const fill = pin || !this.regionDefs.has(id) ? this.restLand() : this.baseOf(id, p.land);
+    const key = id + css(fill);
+    let s = this.sprites.get(key);
+    if (s || !make) return s;
+    if (this.sprites.size > 1500) { this.sprites.clear(); this.lastSprite.clear(); }
+    const { name, kana, nameFont, kanaFont, spacing, pref, lh, kh, w, h } = this.look(id, pin);
+    const dpr = this.dpr;
+    const img = document.createElement('canvas');
+    img.width = Math.ceil(w * dpr);
+    img.height = Math.ceil(h * dpr);
+    const c = img.getContext('2d')!;
+    c.scale(dpr, dpr);
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineJoin = 'round';
+    const ky = NAME_HALO + kh / 2 + 0.5, ny = NAME_HALO + kh + lh / 2;
+    // the glow first — a wide faint stroke under a narrow one, so it feathers out (a blur costs ten times more) —
+    // then the letters on top
+    for (const [lw, al] of [[6, 0.3], [3, 0.6]]) {
+      c.lineWidth = lw;
+      c.strokeStyle = css(fill, al);
+      if (kana) { c.font = kanaFont; c.letterSpacing = '0px'; c.strokeText(kana, w / 2, ky); }
+      c.font = nameFont;
+      c.letterSpacing = spacing;
+      c.strokeText(name, w / 2, ny);
+    }
+    // the theme's text, eased toward the land; on a fill too light for it (a pale tint on a dark theme) the dark of
+    // the background instead, so a name always reads on its own colour
+    let ink = pin ? mix(p.main, p.land, 0.9) : mix(p.text, fill, pref ? 0.74 : 0.88);
+    const alt = mix(p.bg, fill, 0.85);
+    if (pin && contrast(ink, fill) < 3) ink = mix(p.main, p.text, 0.5); // a theme colour too pale on this land: deepen it toward the text
+    else if (!pin && contrast(ink, fill) < 3 && contrast(alt, fill) > contrast(ink, fill)) ink = alt;
+    if (kana) { c.font = kanaFont; c.letterSpacing = '0px'; c.fillStyle = css(mix(ink, fill, 0.66)); c.fillText(kana, w / 2, ky); }
+    c.font = nameFont;
+    c.letterSpacing = spacing;
+    c.fillStyle = css(ink);
+    c.fillText(name, w / 2, ny);
+    s = { img, w, h };
+    this.sprites.set(key, s);
+    this.lastSprite.set(id, s);
+    return s;
+  }
+
+  /** Canvas text doesn't load a web font's glyphs by itself: ask for them, then re-render once they're in. */
+  private needFont(font: string, text: string): void {
+    if (!document.fonts || document.fonts.check(font, text)) return;
+    let fresh = '';
+    for (const ch of text) if (!this.fontAsked.has(font + ch)) { this.fontAsked.add(font + ch); fresh += ch; }
+    if (!fresh) return;
+    this.fontNeed.set(font, (this.fontNeed.get(font) ?? '') + fresh);
+    if (this.fontTimer) return;
+    this.fontTimer = window.setTimeout(() => {
+      const jobs = [...this.fontNeed];
+      this.fontNeed.clear();
+      this.fontTimer = 0;
+      void Promise.all(jobs.map(([f, t]) => document.fonts.load(f, t).catch(() => []))).then(() => {
+        this.clearNameImages();
+        if (this.names.size) this.renderNames();
+      });
+    }, 0);
   }
 
   // ------------------------------------------------ learning aids

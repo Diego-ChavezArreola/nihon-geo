@@ -192,24 +192,10 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .map-label.answer { border-color: var(--main-color); }
 .map-label.strike { border-color: #f2c037; color: #f2c037; }
 .map-label.strike small { color: var(--text-color); }
-.name-label {
-  position: absolute; left: 0; top: 0; font-size: 0.72rem; color: var(--text-color); white-space: nowrap; font-family: var(--font-jp);
-  text-shadow: 0 0 3px var(--bg-color), 0 0 3px var(--bg-color), 0 0 2px var(--bg-color);
-  line-height: 1.15;
-  opacity: 0; transition: opacity 0.25s ease; will-change: transform;
-}
-.name-label.show { opacity: 1; }
-.name-label ruby, .map-label ruby, .q-name ruby, .ex-hit ruby { ruby-position: over; ruby-align: center; }
-/* furigana: big enough to read, in the label's own colour, with a firm halo so it holds up on coloured places */
-.name-label rt {
-  font-size: 0.62rem; font-weight: 700; color: var(--text-color); letter-spacing: 0.02em; padding-bottom: 0.05rem;
-  text-shadow: 1px 0 0 var(--bg-color), -1px 0 0 var(--bg-color), 0 1px 0 var(--bg-color), 0 -1px 0 var(--bg-color), 0 0 3px var(--bg-color), 0 0 3px var(--bg-color);
-}
-.name-label:has(rt) { font-weight: 700; font-size: 0.78rem; }
+.map-label ruby, .q-name ruby, .ex-hit ruby { ruby-position: over; ruby-align: center; }
 .map-label rt { font-size: 0.66rem; font-weight: 500; color: var(--sub-color); letter-spacing: 0.02em; padding-bottom: 0.08rem; }
 .map-label.recap { font-size: 0.78rem; padding: 0.18rem 0.5rem; border-color: var(--wrong); color: var(--wrong); }
 .map-label.recap small { color: var(--text-color); }
-.name-label.pin-name { color: var(--main-color); font-size: 0.68rem; }
 .map-tooltip {
   position: absolute; left: 0; top: 0; background: var(--sub-alt-color); color: var(--text-color); padding: 0.3rem 0.65rem;
   border-radius: 0.4rem; font-size: 0.85rem; font-family: var(--font-jp); pointer-events: none; opacity: 0; white-space: nowrap;
@@ -1047,5 +1033,4 @@ section.home .mode-desc, section.home .pb { text-shadow: 0 0 6px var(--bg-color)
 }
 @media (prefers-reduced-motion: reduce) {
   .memo-portal, .ex-legend { animation: none; }
-  .name-label { transition: none; }
 }

@@ -10,23 +10,26 @@ export interface ColorResult { tints: Map<string, string>; legend: LegendEntry[]
 
 export const COLOR_VIEWS: [ColorView, string][] = [['none', 'なし'], ['suffix', '読み方（し・まち・ちょう…）'], ['type', '種別'], ['region', '地方'], ['paint', '自分で塗る']];
 
-// Colours come from the theme (themePalette): the index says which hue of the set, so every theme gets its own look.
-const SUFFIX: { key: string; label: string; sub: string; c: number }[] = [
-  { key: 'し', label: '市（し）', sub: '市', c: 0 },
-  { key: 'く', label: '区（く）', sub: '区', c: 1 },
-  { key: 'まち', label: '町（まち）', sub: '町', c: 2 },
-  { key: 'ちょう', label: '町（ちょう）', sub: '町', c: 3 },
-  { key: 'むら', label: '村（むら）', sub: '村', c: 4 },
-  { key: 'そん', label: '村（そん）', sub: '村', c: 5 },
+// Colours come from the theme (themeTones): one soft hue per family ([family, shade]), the first being the theme's
+// own colour, and two readings of one kanji (まち・ちょう, むら・そん) share a hue in two shades — four gentle hues,
+// never a rainbow. The two commonest kinds (市, 町) sit next to each other on the colour wheel, never opposite.
+type Tone = [number, 0 | 1];
+const SUFFIX: { key: string; label: string; sub: string; t: Tone }[] = [
+  { key: 'し', label: '市（し）', sub: '市', t: [0, 0] },
+  { key: 'く', label: '区（く）', sub: '区', t: [2, 0] },
+  { key: 'まち', label: '町（まち）', sub: '町', t: [1, 0] },
+  { key: 'ちょう', label: '町（ちょう）', sub: '町', t: [1, 1] },
+  { key: 'むら', label: '村（むら）', sub: '村', t: [3, 0] },
+  { key: 'そん', label: '村（そん）', sub: '村', t: [3, 1] },
 ];
-const TYPE_MUNI: { key: string; label: string; c: number; test: (m: Muni) => boolean }[] = [
-  { key: 'designated', label: '政令指定都市', c: 4, test: (m) => m.type === 'designated' || (m.type === 'ward' && !!m.cityCode) },
-  { key: 'city', label: '市', c: 0, test: (m) => m.type === 'city' },
-  { key: 'special', label: '特別区（東京23区）', c: 3, test: (m) => m.type === 'special' },
-  { key: 'town', label: '町', c: 1, test: (m) => m.type === 'town' },
-  { key: 'village', label: '村', c: 2, test: (m) => m.type === 'village' },
+const TYPE_MUNI: { key: string; label: string; t: Tone; test: (m: Muni) => boolean }[] = [
+  { key: 'designated', label: '政令指定都市', t: [2, 0], test: (m) => m.type === 'designated' || (m.type === 'ward' && !!m.cityCode) },
+  { key: 'city', label: '市', t: [0, 0], test: (m) => m.type === 'city' },
+  { key: 'special', label: '特別区（東京23区）', t: [2, 1], test: (m) => m.type === 'special' },
+  { key: 'town', label: '町', t: [1, 0], test: (m) => m.type === 'town' },
+  { key: 'village', label: '村', t: [3, 0], test: (m) => m.type === 'village' },
 ];
-const TYPE_PREF: Record<string, [string, number]> = { 都: ['都', 0], 道: ['道', 1], 府: ['府', 2], 県: ['県', 3] };
+const TYPE_PREF: Record<string, [string, Tone]> = { 県: ['県', [0, 0]], 都: ['都', [1, 0]], 道: ['道', [2, 0]], 府: ['府', [3, 0]] };
 const PREF_READ: Record<string, string> = { 都: 'と', 道: 'どう', 府: 'ふ', 県: 'けん' };
 
 /** Colours for `view` on the given layer ('pref' | 'muni'); `ids` = the regions on the map. */
@@ -48,31 +51,31 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
   }
   const muniLayer = layer === 'muni';
   if (view === 'suffix') {
-    const pal = muniLayer ? themePalette(SUFFIX.length) : themePalette(4);
-    if (muniLayer) for (const s of SUFFIX) entry(s.key, s.label, pal[s.c], s.sub);
+    const tone = themeTones(4);
+    if (muniLayer) for (const s of SUFFIX) entry(s.key, s.label, tone(s.t), s.sub);
     for (const id of ids) {
       if (!muniLayer) {
         const k = db.prefByCode.get(id)?.name.slice(-1) ?? '';
-        if (TYPE_PREF[k]) put(id, entry(k, `${k}（${PREF_READ[k]}）`, pal[TYPE_PREF[k][1]]));
+        if (TYPE_PREF[k]) put(id, entry(k, `${k}（${PREF_READ[k]}）`, tone(TYPE_PREF[k][1])));
         continue;
       }
       const m = db.muniByCode.get(id);
       const s = m && SUFFIX.find((x) => x.key === m.suffixKana);
-      if (s) put(id, entry(s.key, s.label, pal[s.c], s.sub));
+      if (s) put(id, entry(s.key, s.label, tone(s.t), s.sub));
     }
   } else if (view === 'type') {
-    const pal = muniLayer ? themePalette(TYPE_MUNI.length) : themePalette(4);
-    if (muniLayer) for (const t of TYPE_MUNI) entry(t.key, t.label, pal[t.c]);
+    const tone = themeTones(4);
+    if (muniLayer) for (const t of TYPE_MUNI) entry(t.key, t.label, tone(t.t));
     for (const id of ids) {
       if (!muniLayer) {
         const k = db.prefByCode.get(id)?.name.slice(-1) ?? '';
         const t = TYPE_PREF[k];
-        if (t) put(id, entry(k, t[0], pal[t[1]]));
+        if (t) put(id, entry(k, t[0], tone(t[1])));
         continue;
       }
       const m = db.muniByCode.get(id);
       const t = m && TYPE_MUNI.find((x) => x.test(m));
-      if (t) put(id, entry(t.key, t.label, pal[t.c]));
+      if (t) put(id, entry(t.key, t.label, tone(t.t)));
     }
   } else if (view === 'region') {
     const pal = themePalette(db.regions.length);
@@ -115,23 +118,67 @@ function rgbOf(L: number, C: number, hue: number): [number, number, number] | nu
 }
 const hexOf = (c: [number, number, number]) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
 const themeVar = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888888';
-/** `n` colours that belong to the current theme: the theme's main colour first, then hues spread evenly around the
- *  wheel from it, all equally light (bright on dark themes, deeper on light ones) so none shouts louder than another. */
-export function themePalette(n: number): string[] {
-  const [mL, ma, mb] = oklab(themeVar('--main-color'));
-  const dark = oklab(themeVar('--bg-color'))[0] < 0.6;
+/** Lightness and softness of the fills for the current theme: deep and rich on dark themes (a step above the land,
+ *  dark enough that the light names on them read), pale on light ones (under dark names) — calm enough to fill a
+ *  whole map, distinct enough to tell apart, and none louder than another. */
+function themeBase() {
+  const [, ma, mb] = oklab(themeVar('--main-color'));
+  const bgL = oklab(themeVar('--bg-color'))[0];
+  const landL = oklab(themeVar('--sub-color'))[0] * 0.58 + oklab(themeVar('--sub-alt-color'))[0] * 0.42; // the map's land
+  const dark = bgL < 0.6;
   const mC = Math.hypot(ma, mb);
-  const L = dark ? Math.max(0.64, Math.min(0.72, mL)) : Math.max(0.58, Math.min(0.68, mL));
-  const C0 = Math.max(0.08, Math.min(0.125, mC));
-  const h0 = mC < 0.04 ? 4.3 : Math.atan2(mb, ma); // a grey main colour has no hue: start from blue
-  const out: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const hue = h0 + (i * 2 * Math.PI) / n;
-    let C = C0, c = rgbOf(L, C, hue);
-    while (!c && C > 0.02) c = rgbOf(L, (C -= 0.005), hue); // pull the chroma in until the screen can show it
-    out.push(hexOf(c ?? rgbOf(L, 0, hue) ?? [128, 128, 128]));
+  const L = dark ? Math.max(0.44, Math.min(0.52, landL + 0.07)) : Math.max(0.76, Math.min(0.86, landL + 0.07));
+  const C0 = Math.max(0.065, Math.min(dark ? 0.085 : 0.08, mC * 0.65));
+  return { dark, L, C0 };
+}
+const TAU = Math.PI * 2;
+const angle = (a: number, b: number) => { const d = Math.abs(a - b) % TAU; return d > Math.PI ? TAU - d : d; };
+/** `n` hues for the current theme. A monkeytype theme has only a few colours of its own (main, caret, error), so
+ *  those come first: the main colour's hue starts the wheel, the others replace the evenly spaced hue nearest to
+ *  them, and only the gaps are filled with hues in between. */
+function themeHues(n: number): number[] {
+  const hueOf = (v: string, min = 0.05) => { const [, a, b] = oklab(themeVar(v)); return Math.hypot(a, b) < min ? null : Math.atan2(b, a); };
+  // a grey main colour has no hue: the caret's, else the tint of the background, else blue
+  const h0 = hueOf('--main-color') ?? hueOf('--caret-color') ?? hueOf('--bg-color', 0.02) ?? hueOf('--sub-alt-color', 0.02) ?? 4.3;
+  const out = Array.from({ length: n }, (_, i) => h0 + (i * TAU) / n);
+  const taken = new Set([0]);
+  for (const v of ['--error-color', '--caret-color']) {
+    const h = hueOf(v);
+    if (h === null || angle(h, h0) < 0.6) continue;
+    let best = -1;
+    for (let i = 1; i < n; i++) if (!taken.has(i) && (best < 0 || angle(out[i], h) < angle(out[best], h))) best = i;
+    if (best > 0 && angle(out[best], h) < Math.PI / n + 0.2) { out[best] = h; taken.add(best); }
   }
   return out;
+}
+/** The colour at (L, C, hue), its chroma pulled in until the screen can show it. */
+function shown(L: number, C: number, hue: number): string {
+  // yellows and yellow-greens only look like themselves when light: deep, they turn olive and muddy, so there they
+  // lean to amber and bronze; light, they are lifted a little
+  const d = (((hue * 180) / Math.PI) % 360 + 360) % 360;
+  const y = Math.max(0, 1 - Math.abs(d - 105) / 50);
+  if (L < 0.6) hue -= y * 0.5;
+  else L = Math.min(0.9, L + 0.13 * y * Math.max(0, Math.min(1, (0.8 - L) / 0.25)));
+  let c = rgbOf(L, C, hue);
+  while (!c && C > 0.01) c = rgbOf(L, (C -= 0.005), hue);
+  return hexOf(c ?? rgbOf(L, 0, hue) ?? [128, 128, 128]);
+}
+/** `n` soft colours of the current theme (regions, hand painting). */
+export function themePalette(n: number): string[] {
+  const { L, C0 } = themeBase();
+  return themeHues(n).map((h) => shown(L, C0, h));
+}
+/** `families` soft hues of the theme, each in two shades: on light themes a step apart in lightness, on dark ones
+ *  (where the fills must stay deep under light names) a step apart in hue. Family 0 is the most common kind (市, 県)
+ *  and covers half the map, so it is the calm base: a little softer. */
+function themeTones(families: number): (t: Tone) => string {
+  const { dark, L, C0 } = themeBase();
+  const hues = themeHues(families);
+  return (t) => {
+    const C = C0 * (t[0] ? 1 : 0.8);
+    if (dark) return shown(L + (t[1] ? 0.035 : 0), C, hues[t[0]] + (t[1] ? 0.4 : 0));
+    return shown(t[1] ? Math.max(0.62, L - 0.1) : t[0] ? L : L + 0.03, C * (t[1] ? 0.9 : 1), hues[t[0]]);
+  };
 }
 
 // ---------------------------------------------------------------- hand painting

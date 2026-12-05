@@ -81,12 +81,12 @@ export function exploreScreen(arg?: unknown): Screen {
     return lm ? `${lm.name}　${lm.kana}` : `${nameOf(id)}　${readingOf(id)}`;
   };
   map.nameFor = (id) => lmById.get(id)?.name ?? (layer === 'muni' ? db.muniByCode.get(id)?.name ?? nameOf(id) : nameOf(id));
-  map.nameHtml = (id) => {
+  map.nameKana = (id) => {
     if (!config.furigana) return undefined;
     const lm = lmById.get(id);
-    if (lm) return ruby(lm.name, lm.kana);
+    if (lm) return lm.kana;
     const m = layer === 'muni' ? db.muniByCode.get(id) : undefined;
-    return m ? ruby(m.name, m.kana) : ruby(nameOf(id), readingOf(id));
+    return m ? m.kana : readingOf(id);
   };
 
   // ---------------------------------------------------------- 学習 list
