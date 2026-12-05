@@ -1,6 +1,6 @@
 // ランキング: overall (points summed over every board) and per board (category × mode × difficulty × count × scope).
-// The board (including its 範囲) is picked right here; the top three get a podium, and your own rank shows even
-// when you're outside the list.
+// The board (including its 範囲) is picked right here; one plain table (a crown for #1, like monkeytype), and your
+// own rank shows even when you're outside the list.
 import { h, esc, fmtTime, type Screen } from '../ui';
 import { icon } from '../icons';
 import { config, getBests } from '../config';
@@ -15,7 +15,6 @@ import type { GameSettings } from '../game';
 const CAT = { pref: '県', muni: '市区町村', landmark: 'ランドマーク' } as const;
 const MODE = { click: 'クリック', reading: '読み方', yomi: '読みだけ', flag: '旗' } as const;
 const DIFF = { easy: 'かんたん', hard: 'むずかしい', hardcore: 'ハードコア' } as const;
-const MEDAL = ['gold', 'silver', 'bronze'];
 
 /** Same key as personal bests (game.key()). */
 export function boardKey(s: GameSettings): string {
@@ -23,7 +22,7 @@ export function boardKey(s: GameSettings): string {
   return [s.category, s.mode, s.difficulty, s.count || 'all', scope, s.category === 'muni' ? s.wards + (s.northern ? '+nt' : '') : ''].join('|');
 }
 
-type Row = { uid: string; name: string; main: string; sub: string; bar: number };
+type Row = { uid: string; name: string; main: string; sub: string };
 
 export function leadersScreen(): Screen {
   const base = currentSettings();
@@ -38,11 +37,10 @@ export function leadersScreen(): Screen {
     </div>
     <div class="lb-pick"></div>
     <div class="lb-mine"></div>
-    <div class="lb-podium"></div>
     <div class="lb-list"></div>
   </section>`);
   const $ = (s: string) => el.querySelector(s) as HTMLElement;
-  const pick = $('.lb-pick'), list = $('.lb-list'), podium = $('.lb-podium'), mine = $('.lb-mine');
+  const pick = $('.lb-pick'), list = $('.lb-list'), mine = $('.lb-mine');
   let tab: 'overall' | 'board' = 'board';
   let ticket = 0;
   const me = () => currentUser()?.uid;
@@ -96,30 +94,18 @@ export function leadersScreen(): Screen {
     pick.innerHTML = `<div class="lb-fields">${html}</div>`;
   }
 
-  const podiumHtml = (rows: Row[]) => {
-    if (!rows.length) return '';
-    // 2nd · 1st · 3rd
-    const order = [rows[1], rows[0], rows[2]].map((r, i) => (r ? { r, place: [2, 1, 3][i] } : null)).filter(Boolean) as { r: Row; place: number }[];
-    return order.map(({ r, place }) => `<div class="pod ${MEDAL[place - 1]} ${r.uid === me() ? 'me' : ''}">
-      <div class="pod-medal">${place}</div>
-      <div class="pod-name">${esc(r.name)}</div>
-      <div class="pod-main">${r.main}</div>
-      <div class="pod-sub">${r.sub}</div>
-      <div class="pod-step"></div></div>`).join('');
-  };
-  const tableHtml = (rows: Row[], from: number, head: [string, string]) => rows.length
-    ? `<div class="lb-table">${rows.map((r, i) => `<div class="lb-row ${r.uid === me() ? 'me' : ''}">
-        <span class="lb-rank">${from + i}</span><span class="lb-name">${esc(r.name)}</span>
-        <span class="lb-bar"><i style="width:${Math.round(r.bar * 100)}%"></i></span>
-        <span class="lb-main" title="${head[0]}">${r.main}</span><span class="lb-sub" title="${head[1]}">${r.sub}</span></div>`).join('')}</div>`
+  const tableHtml = (rows: Row[], head: [string, string]) => rows.length
+    ? `<div class="lb-table"><div class="lb-row lb-th"><span>#</span><span>名前</span><span>${head[0]}</span><span>${head[1]}</span></div>
+      ${rows.map((r, i) => `<div class="lb-row ${i < 3 ? 'top' : ''} ${r.uid === me() ? 'me' : ''}">
+        <span class="lb-rank">${i ? i + 1 : icon('crown')}</span><span class="lb-name">${esc(r.name)}</span>
+        <span class="lb-main">${r.main}</span><span class="lb-sub">${r.sub}</span></div>`).join('')}</div>`
     : '';
   const skeleton = () => `<div class="lb-table">${Array.from({ length: 6 }, () => '<div class="lb-row skel"><span></span><span></span><span></span></div>').join('')}</div>`;
 
   async function render(): Promise<void> {
     renderPick();
     const t = ++ticket;
-    if (!onlineEnabled()) { podium.innerHTML = mine.innerHTML = ''; list.innerHTML = '<p class="dim">オンライン機能はまだ設定されていません。</p>'; return; }
-    podium.innerHTML = '';
+    if (!onlineEnabled()) { mine.innerHTML = ''; list.innerHTML = '<p class="dim">オンライン機能はまだ設定されていません。</p>'; return; }
     mine.innerHTML = '';
     list.innerHTML = skeleton();
     try {
@@ -127,8 +113,7 @@ export function leadersScreen(): Screen {
       let head: [string, string] = ['', ''];
       if (tab === 'overall') {
         const r = await topOverall();
-        const top = Math.max(1, ...r.map((x) => x.total));
-        rows = r.map((x) => ({ uid: x.uid, name: x.name ?? '', main: `${x.total.toLocaleString()}<small>pt</small>`, sub: `${x.boards} 記録`, bar: x.total / top }));
+        rows = r.map((x) => ({ uid: x.uid, name: x.name ?? '', main: `${x.total.toLocaleString()}<small>pt</small>`, sub: `${x.boards} 記録` }));
         head = ['ポイント', '記録の数'];
         if (t !== ticket) return;
         const m = me() && !rows.some((x) => x.uid === me()) ? await myOverallRank().catch(() => null) : null;
@@ -143,7 +128,6 @@ export function leadersScreen(): Screen {
           uid: x.uid, name: x.name ?? '',
           main: hc ? `${x.correct}<small>/${x.total}</small>` : `${Math.round(x.acc * 100)}<small>%</small>`,
           sub: fmtTime(x.time),
-          bar: hc ? x.correct / Math.max(1, x.total) : x.acc,
         });
         rows = r.map(fmt);
         head = [hc ? '連続正解' : '正解率', 'タイム'];
@@ -158,10 +142,7 @@ export function leadersScreen(): Screen {
       }
       if (!rows.length) {
         list.innerHTML = `<div class="lb-empty">${icon('trophy')}<p>まだ記録がありません。<br>最初の 1 位になろう！</p></div>`;
-      } else {
-        podium.innerHTML = podiumHtml(rows.slice(0, 3));
-        list.innerHTML = tableHtml(rows.slice(3), 4, head);
-      }
+      } else list.innerHTML = tableHtml(rows, head);
       if (!me()) list.insertAdjacentHTML('beforeend', `<p class="dim lb-login-row">ログインすると記録がランキングに載ります。<button class="btn small lb-login">${icon('user')}ログイン</button></p>`);
     } catch (e) {
       if (t === ticket) list.innerHTML = `<p class="dim">読み込めませんでした：${esc(String((e as Error).message ?? e))}</p>`;
