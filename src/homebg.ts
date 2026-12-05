@@ -19,7 +19,7 @@ const mix = (a: RGB, b: RGB, t: number) => `rgb(${Math.round(a[0] + (b[0] - a[0]
 const easeOutBack = (t: number) => { const c = 1.9; return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2; };
 const clamp01 = (t: number) => (t < 0 ? 0 : t > 1 ? 1 : t);
 
-interface Pref { code: string; name: string; path: Path2D; b: [[number, number], [number, number]]; c: [number, number]; hot: number }
+interface Pref { code: string; path: Path2D; b: [[number, number], [number, number]]; c: [number, number]; hot: number }
 interface Dot { x: number; y: number; pref: number; d0: number }
 interface Wave { x: number; y: number; t0: number; amp: number }
 
@@ -39,12 +39,12 @@ export function homeBackground(host: HTMLElement): { destroy(): void } {
   let waves: Wave[] = [];
   let born = 0, lastMove = 0, nextIdle = 0;
   let frame = 0, idleTimer = 0, alive = true;
-  let col = { dot: [70, 70, 70] as RGB, main: [226, 183, 20] as RGB, text: [210, 210, 200] as RGB, bg: [30, 30, 30] as RGB, font: 'sans-serif' };
+  let col = { dot: [70, 70, 70] as RGB, main: [226, 183, 20] as RGB };
 
   const readColors = () => {
     const cs = getComputedStyle(document.documentElement);
     const v = (n: string) => hex(cs.getPropertyValue(n) || '#888');
-    col = { dot: v('--sub-color'), main: v('--main-color'), text: v('--text-color'), bg: v('--bg-color'), font: cs.getPropertyValue('--font-jp') || 'sans-serif' };
+    col = { dot: v('--sub-color'), main: v('--main-color') };
     kick();
   };
   const mo = new MutationObserver(readColors);
@@ -100,7 +100,7 @@ export function homeBackground(host: HTMLElement): { destroy(): void } {
     if (!alive) return;
     prefs = db.prefs.map((p) => {
       const def = prefDef(p.code);
-      return { code: p.code, name: p.name, path: gs.hitPath(def, 'coarse') ?? new Path2D(), b: gs.bounds(def), c: gs.roughCenter(def), hot: 0 };
+      return { code: p.code, path: gs.hitPath(def, 'coarse') ?? new Path2D(), b: gs.bounds(def), c: gs.roughCenter(def), hot: 0 };
     });
     layout();
     born = performance.now();
@@ -232,22 +232,6 @@ export function homeBackground(host: HTMLElement): { destroy(): void } {
     ctx.fillRect(-560, -560, 1120, 1120);
     ctx.restore();
     ctx.globalCompositeOperation = 'source-over';
-    // the hovered prefecture's name, small and quiet next to it
-    for (const p of prefs) {
-      if (p.hot < 0.05) continue;
-      const x = p.c[0] * k + ox, y = p.c[1] * k + oy;
-      ctx.font = `700 ${Math.round(Math.max(15, Math.min(22, k * 22)))}px ${col.font}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = 5;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = mix(col.bg, col.bg, 0);
-      ctx.globalAlpha = p.hot * 0.9;
-      ctx.strokeText(p.name, x, y - 6 * (1 - p.hot));
-      ctx.fillStyle = mix(col.text, col.text, 0);
-      ctx.fillText(p.name, x, y - 6 * (1 - p.hot));
-      ctx.globalAlpha = 1;
-    }
     if (busy) kick();
     else if (!still) {
       // nothing moving: sleep until the next idle ripple is due
