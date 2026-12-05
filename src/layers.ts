@@ -72,8 +72,9 @@ export function loadSea(): Promise<SeaData> {
 
 // ---------------------------------------------------------------- rail
 export interface ShinLine { line: string; op: string; path: Path2D }
-export interface Station { name: string; x: number; y: number; lines: string[] }
-export interface RailData { shinkansen: ShinLine[]; jr: Path2D; other: Path2D; okinawa: Path2D; stations: Station[]; ops: string[] }
+export interface Station { key: string; name: string; x: number; y: number; lines: string[] }
+/** `lines` = the Shinkansen lines in data order (北陸 is one line run by two companies); `opsOf` line → companies */
+export interface RailData { shinkansen: ShinLine[]; jr: Path2D; other: Path2D; okinawa: Path2D; stations: Station[]; ops: string[]; lines: string[]; opsOf: Map<string, string[]> }
 export function loadRail(): Promise<RailData> {
   return load('rail', (raw: { unit: number; shinkansen: { line: string; op: string; segs: Enc[] }[]; jr: Enc[]; other: Enc[]; okinawa: Enc[]; stations: { name: string; x: number; y: number; lines: string[] }[] }) => {
     const path = (segs: Enc[]) => {
@@ -82,28 +83,48 @@ export function loadRail(): Promise<RailData> {
       return p;
     };
     const ops: string[] = [];
-    for (const s of raw.shinkansen) if (!ops.includes(s.op)) ops.push(s.op);
+    const lines: string[] = [];
+    const opsOf = new Map<string, string[]>();
+    for (const s of raw.shinkansen) {
+      if (!ops.includes(s.op)) ops.push(s.op);
+      if (!lines.includes(s.line)) lines.push(s.line);
+      const o = opsOf.get(s.line) ?? [];
+      if (!o.includes(s.op)) o.push(s.op);
+      opsOf.set(s.line, o);
+    }
     return {
       shinkansen: raw.shinkansen.map((s) => ({ line: s.line, op: s.op, path: path(s.segs) })),
       jr: path(raw.jr), other: path(raw.other), okinawa: path(raw.okinawa),
-      stations: raw.stations.map((s) => { const [x, y] = at(s.x, s.y, raw.unit); return { name: s.name, x, y, lines: s.lines }; }),
-      ops,
+      stations: raw.stations.map((s) => { const [x, y] = at(s.x, s.y, raw.unit); return { key: 's:' + s.name, name: s.name, x, y, lines: s.lines }; }),
+      ops, lines, opsOf,
     };
   });
 }
 
 // ---------------------------------------------------------------- mountains, volcanoes
-export interface Peak { name: string; kana: string; h: number; x: number; y: number; ok?: 1; kind: 'peak' | 'high' | 'volcano'; watch?: 1; prefs?: string[]; roma?: string }
+/** key: h:<pref> (最高地点), p:<name>@<x>,<y> (山), v:<no> (火山) — the keys of layers/wiki.json */
+export interface Peak { key: string; name: string; kana: string; h: number; x: number; y: number; ok?: 1; kind: 'peak' | 'high' | 'volcano'; watch?: 1; nt?: 1; prefs?: string[]; roma?: string }
 export interface PeaksData { peaks: Peak[]; high: Peak[]; volcanoes: Peak[] }
 export function loadPeaks(): Promise<PeaksData> {
-  return load('peaks', (raw: { unit: number; peaks: (Peak & { pref: string[] })[]; high: (Peak & { pref: string })[]; volcanoes: (Peak & { kana?: string })[] }) => {
+  return load('peaks', (raw: { unit: number; peaks: (Peak & { pref: string[] })[]; high: (Peak & { pref: string })[]; volcanoes: (Peak & { kana?: string; no: number })[] }) => {
     const put = <T extends { x: number; y: number }>(p: T): T => { const [x, y] = at(p.x, p.y, raw.unit); return { ...p, x, y }; };
     return {
-      peaks: raw.peaks.map((p) => ({ ...put(p), kind: 'peak' as const, prefs: p.pref })),
-      high: raw.high.map((p) => ({ ...put(p), kind: 'high' as const, prefs: [p.pref] })),
-      volcanoes: raw.volcanoes.map((p) => ({ ...put(p), kana: p.kana ?? '', kind: 'volcano' as const })),
+      peaks: raw.peaks.map((p) => ({ ...put(p), key: `p:${p.name}@${p.x},${p.y}`, kind: 'peak' as const, prefs: p.pref })),
+      high: raw.high.map((p) => ({ ...put(p), key: 'h:' + p.pref, kind: 'high' as const, prefs: [p.pref] })),
+      volcanoes: raw.volcanoes.map((p) => ({ ...put(p), key: 'v:' + p.no, kana: p.kana ?? '', kind: 'volcano' as const })),
     };
   });
+}
+
+// ---------------------------------------------------------------- things on the layers you can click
+export type LayerItem =
+  | { kind: 'peak' | 'high' | 'volcano'; key: string; peak: Peak }
+  | { kind: 'station'; key: string; station: Station }
+  | { kind: 'line'; key: string; line: string };
+/** ja.wikipedia intro + photos per item key (scripts/fetch-layer-wiki.mjs) */
+export interface LayerWiki { t: string; s?: string; m?: { p: string; w: number; h: number; c?: string }[] }
+export function loadLayerWiki(): Promise<Record<string, LayerWiki>> {
+  return load('wiki', (raw: Record<string, LayerWiki>) => raw);
 }
 
 // ---------------------------------------------------------------- census + konbini (colour views)

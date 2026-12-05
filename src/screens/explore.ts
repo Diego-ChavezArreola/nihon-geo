@@ -15,7 +15,8 @@ import { COLOR_VIEWS, PAINT, paintColor, colorsFor, getPaint, setPaint, clearPai
 import { ruby } from './play';
 import { prefSummary } from './home';
 import { openPrefPicker } from '../prefpicker';
-import { CREDITS, loadStats, statsNow, type LayerName } from '../layers';
+import { CREDITS, loadStats, statsNow, loadRail, loadPeaks, loadLayerWiki, type LayerName, type LayerItem, type RailData, type PeaksData, type LayerWiki } from '../layers';
+import { layerCard, type LayerCardData } from '../card';
 
 /** Short konbini chain names for tooltips and credits. */
 const short = (name: string) => name.replace(/‐.*$/, '').replace('ファミリーマート', 'ファミマ').replace('セイコーマート', 'セコマ');
@@ -73,7 +74,7 @@ export function exploreScreen(arg?: unknown): Screen {
       <button class="icon-btn zout" title="ズームアウト">${icon('minus')}</button>
       <button class="icon-btn zfit" title="全体表示">${icon('scan')}</button>
     </div>
-    <div class="ex-legend hidden"></div>
+    <div class="ex-legends"><div class="ex-legend ly-legend hidden"></div><div class="ex-legend cv-legend hidden"></div></div>
     <div class="play-hints"></div>
     <div class="card-slot"></div>
   </section>`);
@@ -209,6 +210,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   function select(id: string | null): void {
     selected = id;
     map.setSelected(id);
+    map.setLayerSelected(null);
     if (id) list?.setCurrent(id);
   }
 
@@ -336,6 +338,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     openPlace(id);
   };
   map.onPinClick = (id) => { playClick(); openLandmark(id); };
+  map.onLayerClick = (item) => { playClick(); void openLayerItem(item); };
 
   // ---------------------------------------------------------- colour views (色分け)
   let view: ColorView = config.colorView;
@@ -343,7 +346,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   let erasing = false;
   let legend: LegendEntry[] = [];
   let pickedLegend: string | null = null;
-  const legendEl = $('.ex-legend');
+  const legendEl = $('.cv-legend');
   function applyColors(): void {
     if ((view === 'konbini' || view === 'popchange') && !statsNow()) { loadStats().then(() => applyColors(), (e) => console.warn('stats', e)); }
     const r = colorsFor(view, layer === 'muni' ? 'muni' : 'pref', map.regionIds());
@@ -635,6 +638,103 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     const on = LAYER_MENU.map(([k]) => k).filter((k) => L[k]);
     el.querySelector('[data-t="layers"]')!.classList.toggle('active', on.some((k) => k !== 'sea'));
     el.querySelector('.ly-credit')!.innerHTML = [...new Set(on.map((k) => CREDITS[k]))].map(esc).join('<br>');
+    void renderLayerLegend();
+  }
+
+  // the layer legend: what each colour / symbol is; picking an entry shows just those (and frames a line)
+  let railD: RailData | null = null, peaksD: PeaksData | null = null;
+  let layerFocus: string | null = null;
+  let legendFolded = false;
+  const lyLegend = $('.ly-legend');
+  async function renderLayerLegend(): Promise<void> {
+    const L = config.mapLayers;
+    const any = L.shinkansen || L.rail || L.peaks || L.volcanoes || L.sea;
+    if (L.shinkansen || L.rail) railD ??= await loadRail().catch(() => null);
+    if (L.peaks || L.volcanoes) peaksD ??= await loadPeaks().catch(() => null);
+    // a pick whose layer was switched off goes away
+    const live = (f: string) => (f.startsWith('line:') ? L.shinkansen : f === 'jr' || f === 'other' ? L.rail : f === 'high' || f === 'peak' ? L.peaks : L.volcanoes);
+    if (layerFocus && !live(layerFocus)) { layerFocus = null; map.setLayerFocus(null); }
+    lyLegend.classList.toggle('hidden', !any);
+    if (!any) return;
+    const item = (key: string, label: string, color: string, n: number | string, shape = '') =>
+      `<button class="lg-item ${layerFocus === key ? 'on' : ''}" data-lf="${esc(key)}" style="--c:${color}"><i class="${shape}"></i><span>${esc(label)}</span><b>${n}</b></button>`;
+    const parts: string[] = [];
+    if (L.sea) parts.push(`<div class="ly-sec">海の深さ</div><div class="ly-depth">${map.seaKey().map((s) => `<span style="--c:${s.color}" title="${esc(s.title)}"><i></i><small>${esc(s.label)}</small></span>`).join('')}</div>`);
+    if (L.shinkansen && railD) {
+      const nSt = (line: string) => railD!.stations.filter((s) => s.lines.includes(line)).length;
+      parts.push(`<div class="ly-sec">新幹線 <small>駅数</small></div><div class="ly-grid">${railD.lines.map((l) => item('line:' + l, l.replace('新幹線', ''), map.lineColor(l), nSt(l), 'bar')).join('')}</div>`);
+    }
+    if (L.rail) parts.push(`<div class="ly-sec">在来線・私鉄</div><div class="ly-grid">${item('jr', 'JR', 'var(--text-color)', '', 'thin')}${item('other', '私鉄・その他', 'var(--sub-color)', '', 'thin')}</div>`);
+    if (L.peaks && peaksD) parts.push(`<div class="ly-sec">山</div>${item('high', '都道府県の最高地点', 'var(--main-color)', peaksD.high.length, 'tri')}${item('peak', '主な山', 'color-mix(in srgb, var(--text-color) 65%, var(--sub-color))', peaksD.peaks.length, 'tri')}`);
+    if (L.volcanoes && peaksD) parts.push(`<div class="ly-sec">火山</div>${item('watch', '常時観測火山', 'var(--error-color)', peaksD.volcanoes.filter((v) => v.watch).length, 'cone')}${item('volc', 'その他の活火山', 'var(--error-color)', peaksD.volcanoes.filter((v) => !v.watch).length, 'cone hollow')}`);
+    lyLegend.classList.toggle('folded', legendFolded);
+    lyLegend.innerHTML = `<button class="lg-title ly-fold" title="たたむ／ひらく">${icon('layers')}地図の表示${icon('chevron', 'ly-chev')}</button><div class="ly-body">${parts.join('')}
+      <div class="lg-hint">${layerFocus ? 'もう一度クリックで全部表示' : '項目をクリックでそれだけ表示・地図の記号をクリックで詳細'}</div></div>`;
+  }
+  lyLegend.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement;
+    if (t.closest('.ly-fold')) { legendFolded = !legendFolded; lyLegend.classList.toggle('folded', legendFolded); return; }
+    const b = t.closest('[data-lf]') as HTMLElement | null;
+    if (!b) return;
+    playClick();
+    const key = b.dataset.lf!;
+    layerFocus = layerFocus === key ? null : key;
+    map.setLayerFocus(layerFocus);
+    if (layerFocus?.startsWith('line:')) {
+      const bb = map.layerItemBounds({ kind: 'line', key: 'l:' + key.slice(5), line: key.slice(5) });
+      if (bb) map.fitBounds(bb, 700, 90);
+    }
+    void renderLayerLegend();
+  });
+
+  // cards for stations, lines, mountains, volcanoes: name, numbers, the Wikipedia intro and photos
+  let lwiki: Record<string, LayerWiki> | null = null;
+  const prefNm = (c: string) => db.prefByCode.get(c)?.name ?? c;
+  async function openLayerItem(item: LayerItem, fly = false): Promise<void> {
+    lwiki ??= await loadLayerWiki().catch(() => ({}));
+    railD ??= item.kind === 'line' || item.kind === 'station' ? await loadRail().catch(() => null) : railD;
+    const w = lwiki![item.key];
+    let d: LayerCardData;
+    if (item.kind === 'line') {
+      const st = railD?.stations.filter((s) => s.lines.includes(item.line)) ?? [];
+      d = {
+        key: item.key, name: item.line, kind: '新幹線', credit: CREDITS.shinkansen,
+        rows: [['運営', (railD?.opsOf.get(item.line) ?? []).join('・')], ['駅数', `${st.length}`]],
+        wiki: w,
+        chips: { title: '駅', items: st.map((s) => ({ label: s.name, key: s.key })) },
+      };
+    } else if (item.kind === 'station') {
+      const s = item.station;
+      d = {
+        key: item.key, name: s.name + '駅', kind: s.lines.length > 1 ? '新幹線の駅（乗り換え）' : '新幹線の駅', credit: CREDITS.shinkansen,
+        rows: [], wiki: w,
+        chips: { title: '路線', items: s.lines.map((l) => ({ label: l, key: 'l:' + l, color: map.lineColor(l) })) },
+      };
+    } else {
+      const q = item.peak;
+      const rows: [string, string][] = [['標高', `${q.h.toLocaleString()} m`]];
+      if (q.prefs?.length) rows.push(['都道府県', q.prefs.map(prefNm).join('・')]);
+      if (q.kind === 'volcano') {
+        rows.push(['観測', q.watch ? '常時観測火山（24時間体制）' : '活火山']);
+        if (q.roma) rows.push(['ローマ字', q.roma]);
+        if (q.nt) rows.push(['', '北方領土の火山']);
+      }
+      d = {
+        key: item.key, name: q.name, kana: q.kana || undefined,
+        kind: q.kind === 'high' ? '都道府県の最高地点' : q.kind === 'volcano' ? (q.watch ? '常時観測火山' : '活火山') : '山',
+        credit: q.kind === 'volcano' ? CREDITS.volcanoes : CREDITS.peaks, rows, wiki: w,
+      };
+    }
+    playOpen();
+    select(null);
+    map.setLayerSelected(item.key);
+    showCard(layerCard(d, closeCard, (key) => {
+      playClick();
+      const next: LayerItem | null = key.startsWith('l:') ? { kind: 'line', key, line: key.slice(2) }
+        : (() => { const s = railD?.stations.find((x) => x.key === key); return s ? { kind: 'station' as const, key, station: s } : null; })();
+      if (next) void openLayerItem(next, true);
+    }));
+    if (fly) { const bb = map.layerItemBounds(item); if (bb) map.fitBounds(bb, 700, 80, item.kind === 'line' ? 40 : 12); }
   }
   el.querySelector('.ex-layers')!.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest('[data-ly]') as HTMLElement | null;

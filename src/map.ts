@@ -14,7 +14,7 @@ import { db, indexTopo, loadDetail, type Topo } from './data';
 import { config } from './config';
 import { toast } from './ui';
 import { GLRenderer, type GLGroup, type GLUnder } from './glmap';
-import { NO_LAYERS, SEA_ORDER, loadSea, loadRail, loadPeaks, type LayerSet, type SeaData, type RailData, type PeaksData, type Peak, type Station } from './layers';
+import { NO_LAYERS, SEA_ORDER, loadSea, loadRail, loadPeaks, type LayerSet, type SeaData, type RailData, type PeaksData, type Peak, type Station, type LayerItem } from './layers';
 import { lineColors } from './colorviews';
 import { buildMesh, type Mesh } from './mesh';
 import type { MeshItem, WorkerIn, WorkerOut } from './meshworker';
@@ -661,9 +661,12 @@ export class MapView {
   private seaGL: GLGroup | null = null;
   private rail: RailData | null = null;
   private peaks: PeaksData | null = null;
-  /** symbols drawn last frame (screen px), for the hover tooltip */
-  private marks: { x: number; y: number; tip: string }[] = [];
-  private opColors = new Map<string, string>();
+  /** symbols drawn last frame (screen px, hit radius), for hover and click */
+  private marks: { x: number; y: number; r: number; tip: string; item: LayerItem }[] = [];
+  private lineColors = new Map<string, string>();
+  private layerFocus: string | null = null;
+  private layerSel: string | null = null;
+  private hoverItem: string | null = null;
   t: ZoomTransform = zoomIdentity;
   readonly ready: Promise<void>;
   insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -672,6 +675,8 @@ export class MapView {
 
   onRegionClick?: (id: string, ev: MouseEvent) => void;
   onPinClick?: (id: string, ev: MouseEvent) => void;
+  /** a station, mountain, volcano or Shinkansen line was clicked (layers on) */
+  onLayerClick?: (item: LayerItem, ev: MouseEvent) => void;
   onHover?: (id: string | null, ev: PointerEvent) => void;
   /** a label on the map was double-clicked (詳しく) */
   /** the user dragged or zoomed the map */
@@ -720,37 +725,52 @@ export class MapView {
     const clickAt = (x: number, y: number, ev: MouseEvent, skip?: string) => {
       const pin = this.pinAt(x, y);
       if (pin) { if (pin !== skip) this.onPinClick?.(pin, ev); return; }
+      // rail / mountains / volcanoes: a station or peak first, then a Shinkansen line, then the place under it
+      const item = this.layerItemAt(x, y);
+      if (item && this.onLayerClick) { this.onLayerClick(item, ev); return; }
       const id = this.regionAt(x, y);
       if (id && id !== skip) this.onRegionClick?.(id, ev);
     };
     this.canvas.addEventListener('click', (ev) => clickAt(ev.offsetX, ev.offsetY, ev));
     this.canvas.addEventListener('pointermove', (ev) => {
       if (this.moving || ev.buttons) return;
-      const mark = this.markAt(ev.offsetX, ev.offsetY);
-      if (mark) {
+      const pinHit = this.pinAt(ev.offsetX, ev.offsetY);
+      const item = pinHit ? null : this.layerItemAt(ev.offsetX, ev.offsetY);
+      if ((item?.key ?? null) !== this.hoverItem) { this.hoverItem = item?.key ?? null; this.invalidate(); }
+      this.root.classList.toggle('on-item', !!item);
+      if (item) {
         this.setHover(null);
-        this.tooltip.textContent = mark.tip;
+        this.tooltip.textContent = item.kind === 'line' ? `${item.line}（${(this.rail?.opsOf.get(item.line) ?? []).join('・')}）` : this.marks.find((m) => m.item.key === item.key)?.tip ?? '';
         this.tooltip.style.transform = `translate(${ev.offsetX + 14}px, ${ev.offsetY + 16}px)`;
         this.tooltip.classList.add('show');
         return;
       }
-      const id = this.pinAt(ev.offsetX, ev.offsetY) ?? this.regionAt(ev.offsetX, ev.offsetY);
+      const id = pinHit ?? this.regionAt(ev.offsetX, ev.offsetY);
       this.setHover(id);
       this.onHover?.(id, ev);
-      if (this.hoverNames && id) {
+      const sea = !id && this.hoverNames ? this.seaAt(ev.offsetX, ev.offsetY) : null;
+      if (sea) {
+        this.tooltip.textContent = sea;
+        this.tooltip.style.transform = `translate(${ev.offsetX + 14}px, ${ev.offsetY + 16}px)`;
+        this.tooltip.classList.add('show');
+      } else if (this.hoverNames && id) {
         this.tooltip.textContent = this.tooltipText?.(id) ?? id;
         this.tooltip.style.transform = `translate(${ev.offsetX + 14}px, ${ev.offsetY + 16}px)`;
         this.tooltip.classList.add('show');
       } else this.tooltip.classList.remove('show');
     });
-    this.canvas.addEventListener('pointerleave', () => { this.setHover(null); this.tooltip.classList.remove('show'); });
+    this.canvas.addEventListener('pointerleave', () => {
+      this.setHover(null);
+      this.tooltip.classList.remove('show');
+      if (this.hoverItem) { this.hoverItem = null; this.invalidate(); }
+    });
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.root);
     if (import.meta.env.DEV) (window as unknown as { __map: MapView }).__map = this; // perf debugging
     if (config.mapLayers.sea) this.setLayers({ sea: true }); // the sea floor under every map
     // theme / colour-mode changes → new palette
-    this.mo = new MutationObserver(() => { this.pal = readPalette(); this.opColors.clear(); this.checkSprites(); this.invalidate(); });
+    this.mo = new MutationObserver(() => { this.pal = readPalette(); this.lineColors.clear(); this.checkSprites(); this.invalidate(); });
     this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-colors', 'class'] });
   }
 
@@ -1244,6 +1264,18 @@ export class MapView {
       const tones = this.seaTones();
       const fillSea = () => { for (const id of SEA_ORDER) { const path = this.seaData!.paths.get(id); if (path) { ctx.fillStyle = css(tones[id]); ctx.fill(path); } } };
       fillSea();
+      // soft edge: keep only what lies inside the fade ellipse (only the sea is on the canvas yet)
+      const [cx, cy, rx, ry] = this.seaFade();
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.translate(cx, cy);
+      ctx.scale(rx, ry);
+      const gr = ctx.createRadialGradient(0, 0, 0.52, 0, 0, 1);
+      gr.addColorStop(0, '#000');
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = gr;
+      ctx.fillRect(-20, -20, 40, 40);
+      ctx.restore();
       const fr = this.insetFrame();
       if (fr) {
         ctx.save();
@@ -1352,6 +1384,7 @@ export class MapView {
         group: this.seaGL,
         parts: SEA_ORDER.map((id) => ({ id, color: f(tones[id]) })),
         inset: fr ? { xf: this.xfOf(this.insetPref!), clip: fr, bg: f(p.bg) } : undefined,
+        fade: this.seaFade(),
       };
     }
     this.glr!.render(view, visible, specials, colors, undefined, under);
@@ -1398,17 +1431,60 @@ export class MapView {
   private seaTones(): Record<string, RGB> {
     const p = this.pal;
     const dark = (p.bg[0] * 0.3 + p.bg[1] * 0.59 + p.bg[2] * 0.11) < 128;
-    const T = mix(p.sub, p.main, 0.8);
+    const T = mix(p.sub, p.main, 0.93); // the theme's grey with a whisper of its colour: calm, never muddy
     const toward = (c: RGB, t: number) => mix(c, p.bg, t);
     return {
       d0: dark ? toward([0, 0, 0], 0.22) : toward(p.sub, 0.07),
       d1: dark ? toward([0, 0, 0], 0.38) : toward(p.sub, 0.13),
-      s4000: toward(T, 0.035),
+      s4000: toward(T, 0.024),
       s2000: toward(T, 0.06),
       s1000: toward(T, 0.085),
       s200: toward(T, 0.14),
       land: mix(p.land, p.bg, 0.45),
     };
+  }
+  /** What the sea floor layer shows under the pointer: a depth band, or a neighbouring country's land. */
+  private seaAt(sx: number, sy: number): string | null {
+    if (!this.layerSet.sea || !this.seaData) return null;
+    const { k, x, y } = this.t;
+    const [cx, cy, rx, ry] = this.seaFade();
+    const mx = (sx - x) / k, my = (sy - y) / k;
+    if (Math.hypot((mx - cx) / rx, (my - cy) / ry) > 0.8) return null; // faded out there
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const inside = (id: string) => { const p = this.seaData!.paths.get(id); return !!p && ctx.isPointInPath(p, mx, my); };
+    let out: string;
+    if (inside('land')) out = '日本の周りの国・地域';
+    else if (inside('s200')) out = '海の深さ 0〜200 m（大陸棚）';
+    else if (inside('s1000')) out = '海の深さ 200〜1,000 m';
+    else if (inside('s2000')) out = '海の深さ 1,000〜2,000 m';
+    else if (inside('s4000')) out = '海の深さ 2,000〜4,000 m';
+    else if (inside('d1')) out = '海の深さ 8,500 m 以上（海溝）';
+    else if (inside('d0')) out = '海の深さ 7,000〜8,500 m（海溝）';
+    else out = '海の深さ 4,000〜7,000 m';
+    ctx.restore();
+    return out;
+  }
+  /** The depth steps for the legend, shallow to deep, in the colours on the map. */
+  seaKey(): { label: string; title: string; color: string }[] {
+    const t = this.seaTones();
+    return [
+      { label: '200', title: '0〜200 m（大陸棚）', color: css(t.s200) },
+      { label: '1000', title: '200〜1,000 m', color: css(t.s1000) },
+      { label: '2000', title: '1,000〜2,000 m', color: css(t.s2000) },
+      { label: '4000', title: '2,000〜4,000 m', color: css(t.s4000) },
+      { label: '', title: '4,000〜7,000 m', color: css(this.pal.bg) },
+      { label: '7000', title: '7,000〜8,500 m（海溝）', color: css(t.d0) },
+      { label: '8500 m', title: '8,500 m より深い（海溝）', color: css(t.d1) },
+    ];
+  }
+  /** The ellipse (map units: centre, radii) the sea floor fades out on, well inside its data's edge
+   *  (GEBCO 110–160°E, 15–52°N) and wide enough for all of Japan's islands. */
+  private seaFade(): [number, number, number, number] {
+    const g = geo();
+    const c = g.point(-200e3, -250e3), e = g.point(2100e3, -250e3), n = g.point(-200e3, 1700e3);
+    return [c[0], c[1], Math.abs(e[0] - c[0]), Math.abs(n[1] - c[1])];
   }
   /** The inset's frame (CSS px) while it is out, without the growth used while it slides. */
   private insetFrame(): [number, number, number, number] | null {
@@ -1417,13 +1493,20 @@ export class MapView {
     const { k, x, y } = this.t;
     return [b[0][0] * k + x, b[0][1] * k + y, b[1][0] * k + x, b[1][1] * k + y];
   }
-  private markAt(sx: number, sy: number): { tip: string } | null {
-    let best: { tip: string } | null = null, bd = 8 * 8;
-    for (const m of this.marks) { const d = (m.x - sx) ** 2 + (m.y - sy) ** 2; if (d < bd) { bd = d; best = m; } }
-    return best;
+  /** The station / peak / volcano drawn nearest the pointer (within its size), else the Shinkansen line under it. */
+  private layerItemAt(sx: number, sy: number): LayerItem | null {
+    let best: LayerItem | null = null, bd = Infinity;
+    for (const m of this.marks) {
+      const d = (m.x - sx) ** 2 + (m.y - sy) ** 2;
+      if (d < Math.max(m.r, 7) ** 2 && d < bd) { bd = d; best = m.item; }
+    }
+    if (best) return best;
+    const line = this.lineAt(sx, sy);
+    return line ? { kind: 'line', key: 'l:' + line, line } : null;
   }
 
-  /** Rail lines, stations, mountains and volcanoes, in screen space over the land (under the names). */
+  /** Rail lines, stations, mountains and volcanoes, in screen space over the land (under the names). What is drawn
+   *  is also remembered (marks) so it can be hovered and clicked. A legend pick (layerFocus) dims everything else. */
   private drawLayers2D(): void {
     this.marks = [];
     const L = this.layerSet;
@@ -1434,8 +1517,11 @@ export class MapView {
     const { k, x, y } = this.t;
     const dpr = this.dpr;
     const rel = k / this.k0;
+    const focus = this.layerFocus;
+    const hov = this.hoverItem, sel = this.layerSel;
     const frame = this.insetPref === '47' ? this.insetFrame() : null;
     const okXF = frame ? this.xfOf('47') : NO_XF;
+    const sliding = !frame && this.insetPref === '47' && this.insetF() > 0;
     const toScreen = (px: number, py: number, ok?: unknown): [number, number] => {
       const o = ok ? okXF : NO_XF;
       return [(px * o[2] + o[0]) * k + x, (py * o[2] + o[1]) * k + y];
@@ -1445,34 +1531,55 @@ export class MapView {
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    const placed: [number, number, number, number][] = []; // label boxes
+    const placed: [number, number, number, number][] = []; // label boxes, so labels never overlap
     const free = (b: [number, number, number, number]) => !placed.some((q) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]);
-    const font = (px: number, bold = false) => `${bold ? 600 : 400} ${px}px ${this.nameFam}`;
-    const label = (text: string, sx: number, sy: number, ink: RGB, size = 11, bold = false) => {
-      ctx.font = font(size, bold);
-      const w = ctx.measureText(text).width;
-      for (const [dx, dy, align] of [[6, 0, 'left'], [-6, 0, 'right'], [0, -9, 'center']] as const) {
-        const x0 = align === 'left' ? sx + dx : align === 'right' ? sx + dx - w : sx - w / 2;
-        const b: [number, number, number, number] = [x0 - 2, sy + dy - size / 2 - 2, x0 + w + 2, sy + dy + size / 2 + 2];
+    const font = (px: number, w = 500) => `${w} ${px}px ${this.nameFam}`;
+    /** "name  1234" — the name in `ink`, the number smaller and quieter, both on a soft halo */
+    const label = (name: string, num: string, sx: number, sy: number, ink: RGB, r: number, strong = false): boolean => {
+      const size = strong ? 12 : 10.5;
+      ctx.font = font(size, strong ? 600 : 500);
+      const wn = ctx.measureText(name).width;
+      ctx.font = font(size - 2, 500);
+      const wh = num ? ctx.measureText(num).width + 3 : 0;
+      const w = wn + wh;
+      for (const [dx, dy, align] of [[r + 4, 0, 'l'], [-r - 4, 0, 'r'], [0, -r - 8, 'c'], [0, r + 9, 'c']] as const) {
+        const x0 = align === 'l' ? sx + dx : align === 'r' ? sx + dx - w : sx - w / 2;
+        const cy = sy + dy;
+        const b: [number, number, number, number] = [x0 - 2, cy - size / 2 - 2, x0 + w + 2, cy + size / 2 + 2];
         if (!free(b)) continue;
         placed.push(b);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = css(p.bg, 0.85);
-        ctx.strokeText(text, x0, sy + dy);
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = css(p.bg, 0.8);
+        ctx.font = font(size, strong ? 600 : 500);
+        ctx.strokeText(name, x0, cy);
         ctx.fillStyle = css(ink);
-        ctx.fillText(text, x0, sy + dy);
-        return;
+        ctx.fillText(name, x0, cy);
+        if (num) {
+          ctx.font = font(size - 2, 500);
+          ctx.strokeText(num, x0 + wn + 3, cy + 0.5);
+          ctx.fillStyle = css(mix(p.sub, ink, 0.55));
+          ctx.fillText(num, x0 + wn + 3, cy + 0.5);
+        }
+        return true;
       }
+      return false;
+    };
+    const ring = (sx: number, sy: number, r: number, c: RGB) => {
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = css(c, 0.95);
+      ctx.stroke();
     };
 
-    // rail: everything else thin and quiet, JR a little stronger, then the Shinkansen in a colour per company
+    // rail: everything else thin and quiet, JR a little stronger, then the Shinkansen in a colour per line
     if (showRail) {
       const r = this.rail!;
       const stroke = (path: Path2D, color: string, w: number, ok = false) => {
         if (ok) {
-          if (!frame && this.insetPref === '47' && this.insetF() > 0) return; // mid-slide: skip
+          if (sliding) return;
           const [ox, oy, s] = okXF;
           ctx.setTransform(dpr * k * s, 0, 0, dpr * k * s, dpr * (x + ox * k), dpr * (y + oy * k));
           ctx.lineWidth = w / (k * s);
@@ -1493,38 +1600,53 @@ export class MapView {
         fn();
         ctx.restore();
       };
-      const thin = Math.min(1.2, 0.6 + 0.15 * Math.log2(Math.max(1, rel)));
+      const thin = Math.min(1.3, 0.55 + 0.17 * Math.log2(Math.max(1, rel)));
+      const dimRail = focus && focus !== 'jr' && focus !== 'other';
       if (L.rail) {
-        stroke(r.other, css(p.sub, 0.75), thin);
-        stroke(r.jr, css(p.text, 0.42), thin + 0.35);
-        clipFrame(() => stroke(r.okinawa, css(p.text, 0.42), thin + 0.35, true));
+        const a = (key: string) => (dimRail || (focus && focus !== key) ? 0.25 : 1);
+        stroke(r.other, css(p.sub, 0.7 * a('other')), thin);
+        stroke(r.jr, css(p.text, 0.38 * a('jr')), thin + 0.4);
+        clipFrame(() => stroke(r.okinawa, css(p.sub, 0.7 * a('other')), thin + 0.2, true));
       }
       if (L.shinkansen) {
-        if (this.opColors.size !== r.ops.length) {
-          const cs = lineColors(r.ops.length);
-          this.opColors = new Map(r.ops.map((op, i) => [op, cs[i]]));
+        const w = Math.min(3.4, 1.7 + 0.5 * Math.log2(Math.max(1, rel)));
+        const lineOn = (line: string) => !focus || focus === 'line:' + line;
+        const anyLine = !focus || focus.startsWith('line:');
+        const lit = (line: string) => hov === 'l:' + line || sel === 'l:' + line;
+        // halo first (one pass, so crossings stay clean), then the colours; the focused / hovered line last, on top
+        const order = [...r.shinkansen].sort((a, b) => Number(lineOn(a.line)) - Number(lineOn(b.line)) || Number(lit(a.line)) - Number(lit(b.line)));
+        for (const s of order) stroke(s.path, css(p.bg, anyLine && lineOn(s.line) ? 0.85 : 0.4), (lit(s.line) ? w + 2 : w) + 2.4);
+        for (const s of order) {
+          const on = anyLine && lineOn(s.line);
+          ctx.globalAlpha = on ? 1 : 0.22;
+          stroke(s.path, this.lineColor(s.line), lit(s.line) ? w + 2 : w);
         }
-        const w = Math.min(3.2, 1.6 + 0.45 * Math.log2(Math.max(1, rel)));
-        for (const s of r.shinkansen) stroke(s.path, css(p.bg, 0.8), w + 2.2);
-        for (const s of r.shinkansen) stroke(s.path, this.opColors.get(s.op) ?? css(p.main), w);
+        ctx.globalAlpha = 1;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (rel >= 2) {
-          const opOf = new Map(r.shinkansen.map((s) => [s.line, s.op]));
-          const shown: { s: Station; sx: number; sy: number }[] = [];
-          for (const s of r.stations) {
-            const [sx, sy] = toScreen(s.x, s.y);
-            if (!onScreen(sx, sy)) continue;
-            ctx.beginPath();
-            ctx.arc(sx, sy, w * 0.75 + 1, 0, Math.PI * 2);
-            ctx.fillStyle = css(p.bg);
-            ctx.fill();
-            ctx.lineWidth = 1.4;
-            ctx.strokeStyle = this.opColors.get(opOf.get(s.lines[0]) ?? '') ?? css(p.main);
-            ctx.stroke();
-            this.marks.push({ x: sx, y: sy, tip: `${s.name}駅 — ${s.lines.join('・')}` });
-            shown.push({ s, sx, sy });
-          }
-          if (rel >= 4.5) for (const { s, sx, sy } of shown) label(s.name, sx, sy, mix(p.text, p.sub, 0.85), 11);
+        // stations: from a little zoom in, or always for the focused line
+        const shown: { s: Station; sx: number; sy: number; big: boolean }[] = [];
+        for (const s of r.stations) {
+          const on = anyLine && s.lines.some(lineOn);
+          if (!on || (rel < 2 && !(focus && on) && !lit(s.lines[0]) && sel !== s.key && hov !== s.key)) continue;
+          const [sx, sy] = toScreen(s.x, s.y);
+          if (!onScreen(sx, sy)) continue;
+          const big = s.lines.length > 1;
+          const rr = (big ? w * 0.9 + 2 : w * 0.7 + 1.2) + (hov === s.key ? 1.5 : 0);
+          ctx.beginPath();
+          ctx.arc(sx, sy, rr, 0, Math.PI * 2);
+          ctx.fillStyle = css(p.bg);
+          ctx.fill();
+          ctx.lineWidth = big ? 2 : 1.5;
+          ctx.strokeStyle = big ? css(p.text, 0.9) : this.lineColor(s.lines[0]);
+          ctx.stroke();
+          if (sel === s.key) ring(sx, sy, rr + 4, p.main);
+          this.marks.push({ x: sx, y: sy, r: rr + 3, tip: `${s.name}駅 — ${s.lines.join('・')}`, item: { kind: 'station', key: s.key, station: s } });
+          shown.push({ s, sx, sy, big });
+        }
+        // names: the busy junctions first, then the rest as room allows
+        if (rel >= 3 || focus?.startsWith('line:')) {
+          shown.sort((a, b) => Number(b.big) - Number(a.big));
+          for (const { s, sx, sy, big } of shown) if (big || rel >= 4.5 || focus) label(s.name, '', sx, sy, mix(p.text, p.sub, 0.85), w + 2, big);
         }
       }
     }
@@ -1533,61 +1655,135 @@ export class MapView {
     if (showPeaks) {
       const d = this.peaks!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const railPick = !!focus && (focus.startsWith('line:') || focus === 'jr' || focus === 'other');
+      ctx.globalAlpha = railPick ? 0.3 : 1; // a rail pick: mountains step back, unnamed
+      const want = (q: Peak) => {
+        if (!focus || railPick) return true;
+        return focus === (q.kind === 'volcano' ? (q.watch ? 'watch' : 'volc') : q.kind);
+      };
       const list: Peak[] = [];
       if (L.peaks) list.push(...d.high);
-      if (L.volcanoes) list.push(...d.volcanoes.filter((v) => v.watch || rel >= 1.6));
+      if (L.volcanoes) list.push(...d.volcanoes.filter((v) => v.watch || rel >= 1.6 || focus === 'volc'));
       if (L.peaks) {
-        const min = rel < 1.6 ? 3000 : rel < 3.5 ? 2000 : 0;
+        const min = focus === 'peak' ? (rel < 1.6 ? 2000 : 0) : rel < 1.6 ? 3000 : rel < 3.5 ? 2000 : 0;
         for (const q of d.peaks) { if (q.h < min) break; list.push(q); }
       }
+      // the hovered / selected one is always drawn and labelled
+      const pin = list.find((q) => q.key === sel) ?? list.find((q) => q.key === hov);
+      if (pin) { list.splice(list.indexOf(pin), 1); list.unshift(pin); }
       const dots: [number, number][] = [];
       const prefName = (c: string) => db.prefs.find((q) => q.code === c)?.name ?? c;
       const tri = (sx: number, sy: number, r: number) => {
         ctx.beginPath();
         ctx.moveTo(sx, sy - r);
-        ctx.lineTo(sx + r * 0.95, sy + r * 0.65);
-        ctx.lineTo(sx - r * 0.95, sy + r * 0.65);
+        ctx.lineTo(sx + r * 0.95, sy + r * 0.62);
+        ctx.lineTo(sx - r * 0.95, sy + r * 0.62);
         ctx.closePath();
       };
-      const nameLabels = rel >= 2.5, keyLabels = rel >= 1.3;
+      /** a volcano: a cone with a flat, open top */
+      const cone = (sx: number, sy: number, r: number) => {
+        ctx.beginPath();
+        ctx.moveTo(sx - r * 1.05, sy + r * 0.62);
+        ctx.lineTo(sx - r * 0.32, sy - r * 0.78);
+        ctx.lineTo(sx + r * 0.32, sy - r * 0.78);
+        ctx.lineTo(sx + r * 1.05, sy + r * 0.62);
+        ctx.closePath();
+      };
+      const sz = Math.min(1.35, 1 + 0.08 * Math.log2(Math.max(1, rel)));
       for (const q of list) {
+        if (!want(q)) continue;
         const [sx, sy] = toScreen(q.x, q.y, q.ok);
-        if (!onScreen(sx, sy) || (q.ok && !inFrame(sx, sy))) continue;
-        if (q.ok && !frame && this.insetPref === '47' && this.insetF() > 0) continue;
-        if (dots.some(([a, b]) => (a - sx) ** 2 + (b - sy) ** 2 < 49)) continue;
+        if (!onScreen(sx, sy) || (q.ok && (sliding || !inFrame(sx, sy)))) continue;
+        const special = q === pin;
+        if (!special && dots.some(([a, b]) => (a - sx) ** 2 + (b - sy) ** 2 < 64)) continue;
         dots.push([sx, sy]);
-        let tip: string;
+        const up = hov === q.key ? 1.25 : 1;
+        let tip: string, r: number, ink: RGB;
+        const kana = q.kana ? `（${q.kana}）` : '';
         if (q.kind === 'volcano') {
-          tri(sx, sy, q.watch ? 5.5 : 5);
-          ctx.fillStyle = css(p.bg);
+          r = (q.watch ? 5.6 : 4.8) * sz * up;
+          cone(sx, sy, r);
+          ctx.fillStyle = css(q.watch ? p.wrong : p.bg);
           ctx.fill();
-          if (q.watch) { ctx.fillStyle = css(p.wrong); ctx.fill(); }
           ctx.lineWidth = 1.5;
-          ctx.strokeStyle = css(p.wrong);
+          ctx.strokeStyle = q.watch ? css(p.bg, 0.9) : css(p.wrong);
           ctx.stroke();
-          tip = `${q.name}${q.kana ? `（${q.kana}）` : ''}${q.h} m — ${q.watch ? '常時観測火山' : '活火山'}`;
+          tip = `${q.name}${kana}　${q.h} m\n${q.watch ? '常時観測火山' : '活火山'}${q.nt ? '（北方領土）' : ''}`;
+          ink = mix(p.wrong, p.text, 0.55);
         } else if (q.kind === 'high') {
-          tri(sx, sy, 5.5);
+          r = 5.8 * sz * up;
+          tri(sx, sy, r);
           ctx.fillStyle = css(p.main);
           ctx.fill();
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.4;
           ctx.strokeStyle = css(p.bg, 0.9);
           ctx.stroke();
-          tip = `${q.name}${q.kana ? `（${q.kana}）` : ''}${q.h} m — ${(q.prefs ?? []).map(prefName).join('・')}の最高地点`;
+          tip = `${q.name}${kana}　${q.h} m\n${(q.prefs ?? []).map(prefName).join('・')}の最高地点`;
+          ink = mix(p.main, p.text, 0.6);
         } else {
-          tri(sx, sy, 4);
-          ctx.fillStyle = css(mix(p.text, p.sub, 0.7));
+          r = 4.2 * sz * up;
+          tri(sx, sy, r);
+          ctx.fillStyle = css(mix(p.text, p.sub, 0.65));
           ctx.fill();
-          tip = `${q.name}${q.kana ? `（${q.kana}）` : ''}${q.h} m`;
+          ctx.lineWidth = 1.1;
+          ctx.strokeStyle = css(p.bg, 0.75);
+          ctx.stroke();
+          tip = `${q.name}${kana}　${q.h} m`;
+          ink = mix(p.text, p.sub, 0.8);
         }
-        this.marks.push({ x: sx, y: sy, tip });
-        if (nameLabels || (keyLabels && (q.kind === 'high' || q.h >= 3000))) {
-          const short = q.name.replace(/＜.*＞|（.*）/g, '');
-          label(`${short} ${q.h}`, sx, sy, q.kind === 'volcano' ? mix(p.wrong, p.text, 0.6) : mix(p.text, p.sub, 0.8), 10.5);
-        }
+        if (sel === q.key) ring(sx, sy - r * 0.1, r + 5, p.main);
+        this.marks.push({ x: sx, y: sy, r: r + 3, tip, item: { kind: q.kind, key: q.key, peak: q } });
+        const named = special || (!railPick && (focus === (q.kind === 'volcano' ? (q.watch ? 'watch' : 'volc') : q.kind) || rel >= 6
+          || (rel >= 3 && q.h >= 2000) || (rel >= 1.3 && (q.kind === 'high' || q.h >= 3000 || (q.kind === 'volcano' && !!q.watch)))));
+        if (named) label(q.name.replace(/＜.*＞|（.*）/g, ''), String(q.h), sx, sy, ink, r, special || q.kind === 'high');
       }
     }
+    ctx.globalAlpha = 1;
     ctx.restore();
+  }
+  /** One colour per Shinkansen line, from the theme. */
+  lineColor(line: string): string {
+    const lines = this.rail?.lines ?? [];
+    if (this.lineColors.size !== lines.length) {
+      const cs = lineColors(lines.length);
+      this.lineColors = new Map(lines.map((l, i) => [l, cs[i]]));
+    }
+    return this.lineColors.get(line) ?? css(this.pal.main);
+  }
+  /** The Shinkansen line under the pointer (CSS px), or null. */
+  private lineAt(sx: number, sy: number): string | null {
+    if (!this.layerSet.shinkansen || !this.rail) return null;
+    const ctx = this.ctx;
+    const { k, x, y } = this.t;
+    const dpr = this.dpr;
+    ctx.save();
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * x, dpr * y);
+    ctx.lineWidth = 10 / k;
+    let hit: string | null = null;
+    for (const s of this.rail.shinkansen) {
+      if (this.layerFocus?.startsWith('line:') && this.layerFocus !== 'line:' + s.line) continue;
+      if (ctx.isPointInStroke(s.path, sx * dpr, sy * dpr)) { hit = s.line; break; }
+    }
+    ctx.restore();
+    return hit;
+  }
+  /** What a legend entry picks: 'line:<name>', 'high', 'peak', 'watch', 'volc', 'jr', 'other' (null = everything). */
+  setLayerFocus(key: string | null): void { this.layerFocus = key; this.invalidate(); }
+  /** The layer item shown in the card (ringed on the map). */
+  setLayerSelected(key: string | null): void { this.layerSel = key; this.invalidate(); }
+  /** Where a layer item is, in map units (for fitting the view). */
+  layerItemBounds(item: LayerItem): Bounds | null {
+    if (item.kind === 'line') {
+      const st = this.rail?.stations.filter((s) => s.lines.includes(item.line)) ?? [];
+      if (!st.length) return null;
+      const xs = st.map((s) => s.x), ys = st.map((s) => s.y);
+      return [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]];
+    }
+    const q = item.kind === 'station' ? item.station : item.peak;
+    const o = 'ok' in q && q.ok ? this.xfOf('47') : NO_XF;
+    const [px, py] = this.fwd(o, [q.x, q.y]);
+    const d = 8;
+    return [[px - d, py - d], [px + d, py + d]];
   }
 
   /** Screen-space extras on the 2D canvas: the inset's frame, recap arrows. */

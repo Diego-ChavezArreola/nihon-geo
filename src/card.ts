@@ -176,3 +176,38 @@ export function placeCard(code: string, onClose: () => void, opts: CardOpts = {}
   if (opts.head) el.querySelector('.card-body')!.prepend(opts.head);
   return el;
 }
+
+// ---------------------------------------------------------------- map layers: stations, lines, mountains, volcanoes
+export interface LayerCardData {
+  /** wiki.json key (also the gallery / memo key, prefixed ly:) */
+  key: string;
+  name: string;
+  kana?: string;
+  /** small line under the name: 山 · 都道府県の最高地点 · 常時観測火山 · 新幹線の駅 … */
+  kind: string;
+  rows: [string, string][];
+  wiki?: { t: string; s?: string; m?: { p: string; w: number; h: number; c?: string }[] };
+  /** chips at the bottom (stations of a line, lines at a station): label + what clicking opens */
+  chips?: { title: string; items: { label: string; key: string; color?: string }[] };
+  credit: string;
+}
+export function layerCard(d: LayerCardData, onClose: () => void, onChip: (key: string) => void): HTMLElement {
+  const el = h(`<aside class="info-card place layer-card">
+    <button class="card-close" title="閉じる">${icon('x')}</button>
+    <div class="gallery"></div>
+    <div class="card-body">
+      <div class="card-kind">${esc(d.kind)}</div>
+      <h2>${esc(d.name)} ${d.kana ? sayBtn('ly:' + d.key, d.kana) : ''}</h2>
+      ${d.kana ? `<div class="card-kana">${esc(d.kana)}</div>` : ''}
+      ${d.rows.length ? `<table class="card-table">${d.rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>` : ''}
+      ${d.wiki?.s ? `<p class="card-summary">${esc(d.wiki.s)}</p>` : ''}
+      ${d.wiki ? `<div class="card-links"><a class="card-link" href="https://ja.wikipedia.org/wiki/${encodeURIComponent(d.wiki.t)}" target="_blank" rel="noopener">${icon('external')}Wikipedia で続きを読む</a></div>` : ''}
+      ${d.chips?.items.length ? `<div class="card-sub">${esc(d.chips.title)}</div><div class="card-chips">${d.chips.items.map((c) => `<button class="chip ${c.color ? 'line' : ''}" data-ly="${esc(c.key)}"${c.color ? ` style="--lc:${c.color}"` : ''}>${esc(c.label)}</button>`).join('')}</div>` : ''}
+      <div class="card-credit">${esc(d.credit)}${d.wiki ? '・解説と写真: Wikipedia' : ''}</div>
+    </div>
+  </aside>`);
+  mountGallery(el.querySelector('.gallery') as HTMLElement, 'ly:' + d.key, d.name, d.wiki?.m?.length ? slidesFromWiki(d.wiki.m) : []);
+  el.querySelector('.card-close')!.addEventListener('click', onClose);
+  el.querySelectorAll<HTMLElement>('[data-ly]').forEach((b) => b.addEventListener('click', () => onChip(b.dataset.ly!)));
+  return el;
+}

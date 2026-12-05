@@ -7,7 +7,7 @@ type Range = [number, number]; // [first index, count]
 type RGBA = [number, number, number, number];
 /** Drawn before the land: the sea's depth bands and the neighbouring countries (one group, a colour per part). The
  *  inset gets its own copy, moved like the inset prefecture, over a cleared patch of background. */
-export interface GLUnder { group: GLGroup; parts: { id: string; color: RGBA }[]; inset?: { xf: [number, number, number]; clip: [number, number, number, number]; bg: RGBA } }
+export interface GLUnder { group: GLGroup; parts: { id: string; color: RGBA }[]; inset?: { xf: [number, number, number]; clip: [number, number, number, number]; bg: RGBA }; /** soft edge: centre x, y and radii (map units) */ fade?: [number, number, number, number] }
 
 export interface GLGroupInput {
   context: { id: string; mesh: Mesh }[];
@@ -31,15 +31,23 @@ in vec2 a_pos;
 uniform vec3 u_t;    // scale, tx, ty (device px)
 uniform vec2 u_res;  // canvas size (device px)
 uniform vec2 u_off;  // extra offset (device px) for thicker lines
+out vec2 v_map;      // map units, for the sea's soft edge
 void main() {
+  v_map = a_pos;
   vec2 p = a_pos * u_t.x + u_t.yz + u_off;
   gl_Position = vec4(p.x / u_res.x * 2.0 - 1.0, 1.0 - p.y / u_res.y * 2.0, 0.0, 1.0);
 }`;
 const FS = `#version 300 es
-precision mediump float;
+precision highp float;
 uniform vec4 u_color;
+uniform vec4 u_fade; // centre (map units), 1 / radii: the sea fades out on an ellipse instead of ending at its data's edge
+in vec2 v_map;
 out vec4 o;
-void main() { o = vec4(u_color.rgb * u_color.a, u_color.a); }`;
+void main() {
+  float a = u_color.a;
+  if (u_fade.z > 0.0) a *= 1.0 - smoothstep(0.52, 1.0, length((v_map - u_fade.xy) * u_fade.zw));
+  o = vec4(u_color.rgb * a, a);
+}`;
 
 export class GLRenderer {
   readonly gl: WebGL2RenderingContext;
@@ -50,6 +58,7 @@ export class GLRenderer {
   private uRes: WebGLUniformLocation;
   private uOff: WebGLUniformLocation;
   private uColor: WebGLUniformLocation;
+  private uFade: WebGLUniformLocation;
   private aPos: number;
 
   static create(canvas: HTMLCanvasElement): GLRenderer | null {
@@ -83,6 +92,7 @@ export class GLRenderer {
     this.uRes = gl.getUniformLocation(p, 'u_res')!;
     this.uOff = gl.getUniformLocation(p, 'u_off')!;
     this.uColor = gl.getUniformLocation(p, 'u_color')!;
+    this.uFade = gl.getUniformLocation(p, 'u_fade')!;
     this.aPos = gl.getAttribLocation(p, 'a_pos');
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -166,6 +176,7 @@ export class GLRenderer {
     gl.useProgram(this.prog);
     gl.uniform2f(this.uRes, w, h);
     gl.uniform2f(this.uOff, 0, 0);
+    gl.uniform4f(this.uFade, 0, 0, 0, 0);
     const draw = (mode: number, r: Range) => { if (r[1]) gl.drawElements(mode, r[1], gl.UNSIGNED_INT, r[0] * 4); };
     // per group: the view transform, plus the group's own shift (if any)
     let cur: GLGroup['xf'] | null = null;
@@ -192,6 +203,7 @@ export class GLRenderer {
     };
 
     if (under) {
+      if (under.fade) { const [cx, cy, rx, ry] = under.fade; gl.uniform4f(this.uFade, cx, cy, 1 / rx, 1 / ry); }
       const parts = () => { for (const p of under.parts) { const r = under.group.feat.get(p.id); if (!r) continue; gl.uniform4fv(this.uColor, p.color); draw(gl.TRIANGLES, r); } };
       under.group.xf = undefined;
       under.group.clip = undefined;
@@ -211,6 +223,7 @@ export class GLRenderer {
         under.group.xf = undefined;
         under.group.clip = undefined;
       }
+      gl.uniform4f(this.uFade, 0, 0, 0, 0);
     }
     for (const g of groups) {
       use(g);

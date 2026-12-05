@@ -873,8 +873,12 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .ex-cv:hover { background: var(--sub-alt-color); }
 .ex-cv.on { color: var(--main-color); }
 .ex-cv.on::before { content: '● '; font-size: 0.6rem; vertical-align: middle; }
+.ex-legends {
+  position: absolute; left: 1rem; bottom: 2.6rem; z-index: 5; width: min(17rem, calc(100% - 6rem)); max-height: calc(100% - 7rem);
+  display: flex; flex-direction: column; justify-content: flex-end; gap: 0.5rem; pointer-events: none;
+}
 .ex-legend {
-  position: absolute; left: 1rem; bottom: 2.6rem; z-index: 5; width: min(17rem, calc(100% - 6rem)); max-height: calc(100% - 7rem); overflow: auto;
+  pointer-events: auto; min-height: 0; flex: 0 1 auto; overflow: auto;
   background: color-mix(in srgb, var(--bg-color) 92%, transparent); backdrop-filter: blur(6px); border-radius: 0.8rem; padding: 0.7rem;
   box-shadow: var(--shadow), 0 0 0 1px var(--sub-alt-color); font-family: var(--font-jp); display: flex; flex-direction: column; gap: 0.2rem;
   animation: fadein 0.18s ease;
@@ -898,6 +902,40 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .ex-legend:has(.lg-item.on) .lg-item:not(.on) { opacity: 0.4; }
 .ex-legend:has(.lg-item.on) .lg-item:not(.on):hover { opacity: 0.85; }
 .lg-hint { font-size: 0.7rem; color: var(--sub-color); margin-top: 0.35rem; }
+
+/* the layer legend (地図の表示): sections, line swatches, symbol swatches, the depth bar */
+.ly-fold { border: 0; background: none; padding: 0; cursor: pointer; width: 100%; font-family: var(--font-jp); text-align: left; }
+.ly-chev { width: 0.8rem; height: 0.8rem; margin-left: auto; color: var(--sub-color) !important; transition: transform 0.15s; }
+.ly-legend.folded .ly-chev { transform: rotate(-90deg); }
+.ly-legend.folded .ly-body { display: none; }
+.ly-legend.folded .lg-title { margin-bottom: 0; }
+.ly-body { display: flex; flex-direction: column; gap: 0.1rem; }
+.ly-sec { font-size: 0.68rem; color: var(--sub-color); margin: 0.45rem 0 0.1rem 0.45rem; letter-spacing: 0.04em; }
+.ly-sec:first-child { margin-top: 0.1rem; }
+.ly-sec small { font-family: var(--mono); font-size: 0.62rem; opacity: 0.7; margin-left: 0.3rem; }
+.ly-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.2rem; }
+.ly-grid .lg-item { padding: 0.28rem 0.4rem; font-size: 0.76rem; }
+.ly-legend:has(.lg-item.on) .lg-item:not(.on) { opacity: 0.4; }
+.lg-item i.bar { height: 0.32rem; border-radius: 1rem; box-shadow: 0 0 0 1.5px var(--bg-color); }
+.lg-item i.thin { height: 0.14rem; border-radius: 1rem; box-shadow: none; }
+.lg-item i.tri, .lg-item i.cone { border-radius: 0; box-shadow: none; }
+.lg-item i.tri { clip-path: polygon(50% 4%, 98% 88%, 2% 88%); }
+.lg-item i.cone { clip-path: polygon(33% 10%, 67% 10%, 100% 88%, 0 88%); }
+.lg-item i.cone.hollow { background: transparent; position: relative; }
+.lg-item i.cone.hollow::after { content: ''; position: absolute; inset: 0; background: var(--c); clip-path: polygon(33% 10%, 67% 10%, 100% 88%, 0 88%, 0 88%, 16% 72%, 84% 72%, 60% 24%, 40% 24%, 16% 72%, 0 88%); }
+.lg-item.on i.tri, .lg-item.on i.cone { box-shadow: none; transform: scale(1.2); }
+.ly-depth { display: flex; gap: 2px; padding: 0.15rem 0.45rem 0.1rem; }
+.ly-depth span { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.ly-depth i { height: 0.55rem; background: var(--c); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sub-color) 25%, transparent); }
+.ly-depth span:first-child i { border-radius: 0.3rem 0 0 0.3rem; }
+.ly-depth span:last-child i { border-radius: 0 0.3rem 0.3rem 0; }
+.ly-depth small { font-family: var(--mono); font-size: 0.56rem; color: var(--sub-color); white-space: nowrap; }
+
+/* cards for stations, lines, mountains, volcanoes */
+.card-kind { font-size: 0.72rem; color: var(--main-color); font-family: var(--font-jp); letter-spacing: 0.05em; margin-bottom: 0.1rem; }
+.card-credit { margin-top: 0.9rem; font-size: 0.66rem; color: var(--sub-color); font-family: var(--font-jp); line-height: 1.5; }
+.chip.line::before { content: ''; display: inline-block; width: 0.75rem; height: 0.24rem; border-radius: 1rem; background: var(--lc); margin-right: 0.4rem; vertical-align: middle; position: relative; top: -1px; }
+.map.on-item canvas { cursor: pointer; }
 .lg-paint { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
 .lg-sw {
   width: 1.25rem; height: 1.25rem; border-radius: 50%; border: 2px solid transparent; background: var(--c); cursor: pointer; padding: 0;
@@ -1041,7 +1079,7 @@ section.home .mode-desc, section.home .pb { text-shadow: 0 0 6px var(--bg-color)
   .res-detail { grid-template-columns: 1fr; }
   .recap-map { height: 340px; }
   .lb-row { grid-template-columns: 2rem minmax(0, 1fr) 4.6rem 4rem; gap: 0.6rem; }
-  .ex-legend { bottom: 3.4rem; }
+  .ex-legends { bottom: 3.4rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .memo-portal, .ex-legend { animation: none; }
