@@ -104,7 +104,7 @@ export const DEFAULT_CONFIG: Config = {
   mode: 'click',
   difficulty: 'easy',
   learnOrder: 'geo',
-  count: { pref: 0, muni: 25, landmark: 20 },
+  count: { pref: 0, muni: 20, landmark: 20 },
   muniPrefs: ['13'],
   landmarkPrefs: [],
   wards: 'city',

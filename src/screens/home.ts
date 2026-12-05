@@ -10,7 +10,23 @@ import { listItems, kindOf, isLearned } from '../learn';
 import { memoKeys } from '../memo';
 import { audioKey } from '../voice';
 
-const COUNTS: Record<Category, number[]> = { pref: [10, 20, 0], muni: [10, 25, 50, 100, 0], landmark: [10, 20, 50, 0] };
+/** Question counts: round steps that are clearly smaller than the pool, then 全部 (0). 41 places → 10 · 20 · 全部. */
+const STEPS = [10, 20, 50, 100];
+export function countOptions(pool: number): number[] { return [...STEPS.filter((n) => n <= pool * 0.75), 0]; }
+/** A remembered count as it applies to this pool: the nearest offered option (0 = 全部). Your choice is kept,
+ *  so 50 comes back when you go back from 沖縄 to 全国. */
+export function fitCount(n: number, pool: number): number {
+  if (!n) return 0;
+  let best = 0, gap = Math.abs(pool - n);
+  for (const o of countOptions(pool)) if (o && Math.abs(o - n) < gap) { best = o; gap = Math.abs(o - n); }
+  return best;
+}
+/** How many places a game with these settings draws from. */
+export function poolSize(s: Pick<GameSettings, 'category' | 'mode' | 'prefs' | 'wards' | 'northern'>): number {
+  if (s.category === 'pref') return s.mode === 'flag' ? db.prefs.filter((p) => db.flags[p.code]).length : 47;
+  if (s.category === 'muni') return muniCount(s.prefs, s.wards, s.northern, s.mode === 'flag');
+  return landmarkCount(s.prefs);
+}
 
 export function muniCount(prefs: string[], wards = config.wards, northern = config.northern, flagsOnly = config.mode === 'flag'): number {
   const set = new Set(prefs);
@@ -32,13 +48,15 @@ export function landmarkCount(prefs: string[]): number {
 
 export function currentSettings(): GameSettings {
   const c = config.category;
-  return {
+  const s: GameSettings = {
     category: c, mode: c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode,
     difficulty: config.mode === 'yomi' && config.difficulty === 'hard' ? 'easy' : config.difficulty,
-    count: config.difficulty === 'hardcore' ? 0 : config.count[c],
+    count: 0,
     prefs: c === 'muni' ? config.muniPrefs : c === 'landmark' ? config.landmarkPrefs : [],
     wards: config.wards, northern: config.northern,
   };
+  if (s.difficulty !== 'hardcore') s.count = fitCount(config.count[c], poolSize(s));
+  return s;
 }
 
 export function prefSummary(codes: string[], emptyLabel: string): string {
@@ -78,7 +96,8 @@ export function homeScreen(): Screen {
     const c = config.category;
     el.querySelectorAll('.cat[data-cat]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cat === c));
     const mode = c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode;
-    const poolSize = c === 'pref' ? (mode === 'flag' ? db.prefs.filter((p) => db.flags[p.code]).length : 47) : c === 'muni' ? muniCount(config.muniPrefs) : landmarkCount(config.landmarkPrefs);
+    const cur = currentSettings();
+    const pool = poolSize(cur);
     const modes: [string, string][] = [['click', `${icon('mouse')}クリック`], ['reading', `${icon('keyboard')}読み方`], ['yomi', `${icon('type')}読みだけ`]];
     if (c !== 'landmark') modes.push(['flag', `${icon('flag')}旗`]);
     let html = group('mode', modes, mode);
@@ -89,7 +108,7 @@ export function homeScreen(): Screen {
     html += '<div class="cb-sep"></div>';
     if (config.difficulty === 'learn') html += group('learnOrder', [['geo', '北から順'], ['random', 'ランダム']], config.learnOrder);
     else if (config.difficulty === 'hardcore') html += `<div class="cb-group"><span class="cb-note">全部・ノーミス</span></div>`;
-    else html += group('count', COUNTS[c].map((n) => [String(n), n === 0 ? `全部 <small>${poolSize}</small>` : String(n)] as [string, string]), String(config.count[c]));
+    else html += group('count', countOptions(pool).map((n) => [String(n), n === 0 ? `全部 <small>${pool}</small>` : String(n)] as [string, string]), String(cur.count));
     if (c === 'muni') {
       html += '<div class="cb-sep"></div>';
       html += `<div class="cb-group"><button class="cb-btn active pick" data-pick="muni">${icon('filter')}${prefSummary(config.muniPrefs, '全国')}</button></div>`;
@@ -119,7 +138,7 @@ export function homeScreen(): Screen {
         ? 'ハードコア：ミスは一回も許されない。一度でも間違えたら（スキップも）その場で終了。何問連続で正解できるか。'
         : `学習：テストではなく、自由に見て覚えるモード。${config.learnOrder === 'geo' ? '北から南へ、左から右の順に並んだ' : 'シャッフルした'}リストから、地図やリストで好きな場所を開いて、カードの記憶メモ（お絵かき・形や旗のスタンプ・メモ）で覚え方を残そう。覚えたらチェック、仕上げにリストからテスト。`;
     desc.innerHTML = config.difficulty === 'learn' ? `<span>${d}</span>` : config.difficulty === 'hardcore' ? `<span>${m}</span><span>${d}</span>` : `<span>${m}</span><span>${d}</span><span>${s3}</span>`;
-    const s = currentSettings();
+    const s = cur;
     if (s.difficulty === 'learn') {
       const items = listItems(kindOf(c));
       const done = items.filter((it) => isLearned(it.id)).length;

@@ -7,7 +7,7 @@ import { config, getBests } from '../config';
 import { db } from '../data';
 import { onlineEnabled, topBoard, topOverall, currentUser, onAuth, myBoardRank, myOverallRank, type Entry } from '../online';
 import { openAccount } from '../account';
-import { currentSettings, prefSummary } from './home';
+import { currentSettings, prefSummary, poolSize, countOptions, fitCount } from './home';
 import { openPrefPicker } from '../prefpicker';
 import { playClick } from '../sound';
 import type { GameSettings } from '../game';
@@ -50,16 +50,20 @@ export function leadersScreen(): Screen {
   const group = (label: string, k: string, opts: [string, string][], v: string) =>
     `<div class="lb-field"><span class="lb-label">${label}</span><div class="cb-group">${opts.map(([o, l]) => `<button class="cb-btn ${o === v ? 'active' : ''}" data-k="${k}" data-v="${o}">${l}</button>`).join('')}</div></div>`;
 
-  const settings = (): GameSettings => ({
-    ...base,
-    category: sel.category,
-    mode: sel.mode,
-    difficulty: sel.difficulty as GameSettings['difficulty'],
-    count: sel.difficulty === 'hardcore' ? 0 : sel.count,
-    prefs: sel.category === 'muni' ? sel.muniPrefs : sel.category === 'landmark' ? sel.landmarkPrefs : [],
-    wards: sel.wards,
-    northern: sel.northern,
-  });
+  const settings = (): GameSettings => {
+    const s: GameSettings = {
+      ...base,
+      category: sel.category,
+      mode: sel.mode,
+      difficulty: sel.difficulty as GameSettings['difficulty'],
+      count: 0,
+      prefs: sel.category === 'muni' ? sel.muniPrefs : sel.category === 'landmark' ? sel.landmarkPrefs : [],
+      wards: sel.wards,
+      northern: sel.northern,
+    };
+    if (s.difficulty !== 'hardcore') s.count = fitCount(sel.count, poolSize(s));
+    return s;
+  };
 
   function renderPick(): void {
     el.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.tab === tab));
@@ -73,7 +77,10 @@ export function leadersScreen(): Screen {
     let html = group('カテゴリー', 'category', Object.entries(CAT) as [string, string][], sel.category)
       + group('モード', 'mode', modes, sel.mode)
       + group('難易度', 'difficulty', diffs, sel.difficulty);
-    if (sel.difficulty !== 'hardcore') html += group('問題数', 'count', [...new Set([10, 20, 25, 50, 0, sel.count])].map((n) => [String(n), n ? String(n) : '全部']), String(sel.count));
+    if (sel.difficulty !== 'hardcore') {
+      const cur = settings(), pool = poolSize(cur);
+      html += group('問題数', 'count', countOptions(pool).map((n) => [String(n), n ? String(n) : `全部 <small>${pool}</small>`]), String(cur.count));
+    }
     if (sel.category !== 'pref') {
       const home = sel.category === 'muni' ? config.muniPrefs : config.landmarkPrefs;
       const same = [...scope].sort().join() === [...home].sort().join();
