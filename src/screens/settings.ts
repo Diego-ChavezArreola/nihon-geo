@@ -38,8 +38,11 @@ export function settingsScreen(): Screen {
     const top = body.scrollTop;
     const key = (anchor?.closest('.set-row') as HTMLElement | null)?.dataset.key;
     const before = anchor?.getBoundingClientRect().top ?? 0;
+    const gridTop = body.querySelector('.theme-grid')?.scrollTop ?? 0; // the theme list scrolls on its own
     paint();
     body.scrollTop = top;
+    const grid = body.querySelector('.theme-grid');
+    if (grid) grid.scrollTop = gridTop;
     const again = key && body.querySelector<HTMLElement>(`.set-row[data-key="${key}"]`);
     if (again) body.scrollTop += again.getBoundingClientRect().top - before;
   }
