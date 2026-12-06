@@ -1,4 +1,5 @@
 import { h, go, type Screen, fmtTime, shake, esc, toast } from '../ui';
+import { pictureMode } from '../addons';
 import { icon } from '../icons';
 import type { ZoomTransform } from 'd3-zoom';
 import { MapView, allPrefDefs, prefDef, muniDefs, type RegionDef, type Scene } from '../map';
@@ -59,16 +60,17 @@ export function quizScene(settings: GameSettings): { scene: Scene; pool: Item[];
 export function playScreen(arg: unknown): Screen {
   const settings = arg as GameSettings;
   const cat = settings.category;
-  const mode = cat === 'landmark' && settings.mode === 'flag' ? 'click' : settings.mode;
+  const mode = cat === 'landmark' && (settings.mode === 'flag' || pictureMode(settings.mode)) ? 'click' : settings.mode;
   const yomi = mode === 'yomi'; // 読みだけ: the place is given, only the reading is asked
   const reading = mode === 'reading' || yomi;
-  const flagMode = mode === 'flag';
+  const pm = pictureMode(mode);
+  const flagMode = mode === 'flag' || !!pm; // a picture instead of the name: a flag or an add-on's picture
   const hard = settings.difficulty === 'hard';
   const hardcore = settings.difficulty === 'hardcore'; // one miss ends the run, no strikes
   const maxStrikes = hardcore ? 1 : Math.max(1, config.strikes);
   const furiOk = mode === 'click'; // furigana would give the answer away in the reading modes (and flags have no name)
 
-  const el = h(`<section class="play ${reading ? 'reading' : 'click'} ${flagMode ? 'flag-mode' : ''} cat-${cat}">
+  const el = h(`<section class="play ${reading ? 'reading' : 'click'} ${flagMode ? 'flag-mode' : ''} ${pm ? `pic-${pm.id}` : ''} cat-${cat}">
     <div class="map-wrap"></div>
     <div class="hud">
       <div class="hud-stats">
@@ -79,8 +81,8 @@ export function playScreen(arg: unknown): Screen {
         ${maxStrikes > 1 ? `<span class="st-strikes" title="ミス">${'<i></i>'.repeat(maxStrikes)}</span>` : ''}
       </div>
       <div class="prompt">
-        <div class="q-label">${flagMode ? 'この旗はどこ？' : yomi ? 'なんと読む？' : reading ? '地図で選んで、読み方を入力' : 'ここはどこ？'}</div>
-        ${flagMode ? '<div class="q-flag"><img alt="旗"></div>' : ''}
+        <div class="q-label">${pm ? pm.question : flagMode ? 'この旗はどこ？' : yomi ? 'なんと読む？' : reading ? '地図で選んで、読み方を入力' : 'ここはどこ？'}</div>
+        ${flagMode ? `<div class="q-flag"><img alt="${pm ? pm.short : '旗'}" referrerpolicy="no-referrer"></div>` : ''}
         <div class="q-name"></div>
         <div class="q-hint"></div>
         <div class="q-facts"></div>
@@ -193,7 +195,7 @@ export function playScreen(arg: unknown): Screen {
     }
     // the question follows the cursor (click / flag modes), so you don't have to look up
     const cq = el.querySelector('.cursor-q') as HTMLElement | null;
-    if (cq) cq.innerHTML = flagMode ? (it.flag ? `<img src="${it.flag}" alt="">` : '') : nameHtml(it);
+    if (cq) cq.innerHTML = flagMode ? (it.flag ? `<img src="${it.flag}" alt="" referrerpolicy="no-referrer">` : '') : nameHtml(it);
     const pop = flagMode ? $('.q-flag') : qName;
     pop.classList.remove('pop');
     void pop.offsetWidth;
@@ -217,7 +219,7 @@ export function playScreen(arg: unknown): Screen {
     const it = a.item;
     const showKana = reading || config.showReadingOnAnswer;
     let html = `<span class="fb-mark">${a.ok ? icon('check') : icon('x')}</span>`;
-    if (flagMode && it.flag) html += `<img class="fb-flag" src="${it.flag}" alt="">`;
+    if (flagMode && it.flag) html += `<img class="fb-flag" src="${it.flag}" alt="" referrerpolicy="no-referrer">`;
     html += `<b>${esc(it.name)}</b>${showKana ? `<span class="fb-kana">${esc(it.kana)}</span>` : ''}`;
     html += `<button class="fb-btn fb-say" data-say="${esc(audioKey(it.id))}" data-kana="${esc(it.kana)}" title="発音を聞く">${icon('volume')}</button>`;
     if (reading && !yomi && !a.skipped) {
@@ -362,7 +364,7 @@ export function playScreen(arg: unknown): Screen {
       result: { ok: a.ok, placeOk: a.placeOk, readingOk: a.readingOk, typed: a.typed, strikes: a.strikes },
       onNext: closeCard,
       nextLabel: game.done ? '結果を見る' : '次へ',
-      memo: 'auto',
+      memo: 'folded',
     }));
     if (!a.ok) {
       map.showLabel(lm.id, labelHtml(lm.id, true), 'answer', 2600);
@@ -373,8 +375,8 @@ export function playScreen(arg: unknown): Screen {
   /** Non-blocking info panel for a prefecture / municipality / landmark (the game keeps going). */
   function openInfo(id: string): void {
     const lm = lmById.get(id);
-    if (lm) showCard(landmarkCard(lm, { onClose: hideCard, memo: 'auto' }));
-    else showCard(placeCard(id, hideCard, { memo: 'auto' }));
+    if (lm) showCard(landmarkCard(lm, { onClose: hideCard, memo: 'folded' }));
+    else showCard(placeCard(id, hideCard, { memo: 'folded' }));
   }
 
   // ---------------------------------------------------------- answer focus: glide to the answered place, then back
@@ -487,7 +489,7 @@ export function playScreen(arg: unknown): Screen {
   });
 
   if (!game.total) {
-    qName.textContent = flagMode ? '旗のデータがありません' : '問題がありません';
+    qName.textContent = pm ? pm.missing : flagMode ? '旗のデータがありません' : '問題がありません';
     state = 'done';
   } else showQuestion();
   renderSel();

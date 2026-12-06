@@ -188,6 +188,12 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 }
 .map-label small { display: block; color: var(--sub-color); font-size: 0.7rem; font-weight: 400; }
 .map-label.show { opacity: 1; }
+/* a picture over a place: round, ringed, fading in once loaded; the place under it takes the mouse */
+.map-badge { position: absolute; left: 0; top: 0; width: var(--s, 40px); height: var(--s, 40px); border-radius: 50%; overflow: hidden; background: var(--sub-alt-color); box-shadow: 0 2px 7px rgba(0, 0, 0, 0.35), 0 0 0 2px var(--bg-color); opacity: 0; transition: opacity 0.3s, width 0.2s, height 0.2s, box-shadow 0.15s; z-index: 2; }
+.map-badge.show { opacity: 1; }
+.map-badge img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.map-badge.hover { box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45), 0 0 0 3px var(--main-color); z-index: 3; }
+.map.moving .map-badge { transition: opacity 0.3s; }
 .map-label.wrong { border-color: var(--wrong); color: var(--wrong); }
 .map-label.answer { border-color: var(--main-color); }
 .map-label.strike { border-color: #f2c037; color: #f2c037; }
@@ -394,6 +400,7 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
   display: inline-flex; gap: 0.4rem; align-items: center; background: var(--sub-alt-color); color: var(--text-color); border: 0;
   border-radius: 0.5rem; padding: 0.4rem 0.8rem; font-size: 0.82rem; cursor: pointer; font-family: var(--font-jp);
 }
+.memo-open.has { color: var(--main-color); } /* the place has a memo: look at it */
 .memo-open:hover { background: var(--main-color) !important; color: var(--bg-color) !important; }
 .memo-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; color: var(--sub-color); margin-bottom: 0.35rem; font-family: var(--font-jp); }
 .memo-head span:first-child { display: inline-flex; gap: 0.35rem; align-items: center; }

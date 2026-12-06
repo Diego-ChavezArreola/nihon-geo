@@ -1,4 +1,5 @@
 import { h, go, type Screen, fmtTime, esc } from '../ui';
+import { pictureMode } from '../addons';
 import { icon } from '../icons';
 import { saveBest, getBests } from '../config';
 import { db, nameOf, readingOf } from '../data';
@@ -40,7 +41,7 @@ export function resultScreen(arg: unknown): Screen {
       </div>
       <div class="res-strip">${game.answers.map((a, i) => `<i class="${a.ok ? (a.strikes ? 'okish' : 'ok') : a.placeOk ? 'half' : 'ng'}" title="${i + 1}. ${esc(a.item.name)}${a.strikes ? `（ミス${a.strikes}）` : ''}"></i>`).join('')}</div>
       <div class="res-stats">
-        <div><span>モード</span><b>${CAT[settings.category]} · ${yomi ? '読みだけ' : reading ? '読み方' : settings.mode === 'flag' ? '旗' : 'クリック'} · ${settings.difficulty === 'hard' ? 'むずかしい' : settings.difficulty === 'hardcore' ? 'ハードコア' : 'かんたん'}</b></div>
+        <div><span>モード</span><b>${CAT[settings.category]} · ${yomi ? '読みだけ' : reading ? '読み方' : settings.mode === 'flag' ? '旗' : pictureMode(settings.mode)?.short ?? 'クリック'} · ${settings.difficulty === 'hard' ? 'むずかしい' : settings.difficulty === 'hardcore' ? 'ハードコア' : 'かんたん'}</b></div>
         <div><span>範囲</span><b>${esc(scope)}${settings.only ? '（復習）' : ''}</b></div>
         <div><span>問題数</span><b>${game.total}</b></div>
         <div><span>正解 / 不正解</span><b>${game.correct} / ${misses.length}</b></div>
@@ -77,7 +78,7 @@ export function resultScreen(arg: unknown): Screen {
 
   // ランキング: save the run online when logged in (not for review runs of missed questions)
   const online = el.querySelector('.res-online') as HTMLElement;
-  if (onlineEnabled() && !settings.only && game.total > 0) {
+  if (onlineEnabled() && !settings.only && game.total > 0 && !pictureMode(settings.mode)) { // add-on modes stay off the ランキング
     if (!currentUser()) online.innerHTML = '<span class="dim">ログインするとランキングに記録されます</span>';
     else {
       online.innerHTML = '<span class="dim">ランキングに送信中…</span>';

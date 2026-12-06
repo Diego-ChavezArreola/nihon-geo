@@ -3,6 +3,7 @@ import { db, flagUrl } from './data';
 import { normalizeReading } from './kana';
 import { config, type Category, type Mode, type Difficulty } from './config';
 import type { RegionDef } from './map';
+import { pictureMode } from './addons';
 
 export interface GameSettings {
   category: Category;
@@ -138,6 +139,9 @@ export class Game {
     this.settings = settings;
     let q = settings.only ? pool.filter((i) => settings.only!.includes(i.id)) : [...pool];
     if (settings.mode === 'flag') q = q.filter((i) => i.flag);
+    // an add-on's picture mode: its picture of the place (it may pick a different one each game), shown like a flag
+    const pm = pictureMode(settings.mode);
+    if (pm) { for (const i of pool) i.flag = pm.picture(i.id) ?? undefined; q = q.filter((i) => i.flag); }
     q = shuffle(q);
     if (!settings.only && settings.count > 0) q = q.slice(0, settings.count);
     this.queue = q;

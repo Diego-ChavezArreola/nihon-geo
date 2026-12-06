@@ -1,5 +1,6 @@
 // 学習リスト: the side checklist of the study mode. Click a place to open it, tick it off as 覚えた,
 // fold prefecture groups, hide the ticked ones, or start a test on the list.
+import { pictureMode } from './addons';
 import { h, esc, shake } from './ui';
 import { icon } from './icons';
 import { db } from './data';
@@ -124,7 +125,7 @@ export function studyList(o: StudyListOpts): StudyList {
 
   function rowHtml(it: Item): string {
     const key = keyOf(it.id);
-    const flag = config.mode === 'flag' && kind !== 'lm'
+    const flag = (config.mode === 'flag' || pictureMode(config.mode)) && kind !== 'lm'
       ? it.flag ? `<img class="sl-flag" src="${it.flag}" loading="lazy" alt="">` : '<i class="sl-flag"></i>'
       : '';
     const kana = config.mode === 'reading' || config.mode === 'yomi' ? `<small>${esc(it.kana)}</small>` : '';
@@ -225,7 +226,7 @@ export function studyList(o: StudyListOpts): StudyList {
     openPrefPicker(
       muni ? '学習する都道府県' : 'ランドマークの地域',
       muni ? config.muniPrefs : config.landmarkPrefs.length ? config.landmarkPrefs : db.prefs.map((p) => p.code),
-      (codes) => (muni ? `${muniCount(codes, wards, config.northern, false).toLocaleString()} 自治体` : `${landmarkCount(codes)} か所`),
+      (codes) => (muni ? `${muniCount(codes, wards, config.northern, 'click').toLocaleString()} 自治体` : `${landmarkCount(codes)} か所`),
       (codes) => {
         if (muni) setConfig('muniPrefs', codes.length ? codes : db.prefs.map((p) => p.code));
         else setConfig('landmarkPrefs', codes.length === 47 ? [] : codes);

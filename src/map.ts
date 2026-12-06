@@ -35,6 +35,7 @@ export interface Scene {
   zones?: string[];
 }
 export interface Arrow { from: string; to: string }
+interface Badge { el: HTMLElement; at: [number, number]; pref: string }
 
 // ---------------------------------------------------------------- camera paths
 /** Views are [centre x, centre y, width] in map units (d3-zoom's interpolate contract). */
@@ -642,6 +643,11 @@ export class MapView {
   private lodTimer = 0;
   private namesTimer = 0;
   private namesAt = 0;
+  // pictures over places: id → image; shown big-places-first, none on top of another
+  private badgeSrc: Map<string, string> | null = null;
+  private badges = new Map<string, Badge>();
+  private badgeTimer = 0;
+  private badgesAt = 0;
   private k0 = 1;
   private dpr = 1;
   private cw = 0;
@@ -796,7 +802,9 @@ export class MapView {
 
   private setHover(id: string | null): void {
     if (id === this.hovered) return;
+    if (this.hovered) this.badges.get(this.hovered)?.el.classList.remove('hover');
     this.hovered = id;
+    if (id) this.badges.get(id)?.el.classList.add('hover');
     this.root.classList.toggle('over', !!id);
     this.invalidate();
   }
@@ -842,6 +850,7 @@ export class MapView {
     // once it has landed: labels, names and detail for where it is now
     this.insetTimer = window.setTimeout(() => {
       for (const l of this.labels) this.placeLabel(l);
+      this.placeBadges();
       this.scheduleLOD();
       this.invalidate();
     }, this.insetAnim.ms + 20);
@@ -881,7 +890,8 @@ export class MapView {
    *  them up and put them in the empty Pacific at the bottom right of the mainland. */
   private placeInset(pref: string): void {
     const g = this.groups.get(pref);
-    const def = this.regionDefs.get(pref);
+    // a scene of municipalities has no region for the prefecture itself: its outline stands in
+    const def = this.regionDefs.get(pref) ?? (g ? prefDef(pref) : undefined);
     if (!g || !def) { this.insetPref = null; this.insetSrc = null; return; }
     const gs = geo();
     const { H } = gs;
@@ -1023,11 +1033,14 @@ export class MapView {
     // the fitted zoom the inset is tuned to belongs to this window size
     if (this.homeK) { this.homeK = this.fitTransform(this.allBounds(), 30).k; this.settleInset(this.t.k); }
     if (!this.sized) { this.sized = true; this.resolveReady(); }
+    if (this.badgeSrc) { clearTimeout(this.badgeTimer); this.badgeTimer = window.setTimeout(() => this.renderBadges(), 60); }
     this.invalidate();
   }
 
   // ------------------------------------------------ scene
   setScene(scene: Scene): void {
+    for (const b of this.badges.values()) b.el.remove();
+    this.badges.clear();
     for (const v of this.vis.values()) clearTimeout(v.timer);
     this.vis.clear();
     const old = this.groups;
@@ -1175,6 +1188,7 @@ export class MapView {
   private slideFrame(): boolean {
     if (!this.insetSliding()) return false;
     for (const l of this.labels) this.placeLabel(l);
+    this.placeBadges();
     return true;
   }
 
@@ -1992,6 +2006,8 @@ export class MapView {
     this.t = t;
     if (user) this.settleInset(t.k);
     for (const l of this.labels) this.placeLabel(l);
+    this.placeBadges();
+    if (this.badgeSrc && this.moving && performance.now() - this.badgesAt > 120) this.renderBadges();
     // names are drawn with the map every frame; which ones are shown is refreshed several times a second
     if (this.showNames && this.moving && performance.now() - this.namesAt > 90) this.renderNames();
     this.invalidate();
@@ -2226,6 +2242,10 @@ export class MapView {
   private scheduleLOD(): void {
     clearTimeout(this.lodTimer);
     this.lodTimer = window.setTimeout(() => this.updateLOD(), 80);
+    if (this.badgeSrc) {
+      clearTimeout(this.badgeTimer);
+      this.badgeTimer = window.setTimeout(() => this.renderBadges(), 40);
+    }
     if (this.showNames) {
       clearTimeout(this.namesTimer);
       this.namesTimer = window.setTimeout(() => this.renderNames(), 30);
@@ -2605,6 +2625,84 @@ export class MapView {
     this.invalidate();
   }
 
+  /** A picture over each of these places (id → image URL; a prefecture code also works on the municipality layer,
+   *  for when the towns are still too small). The biggest places on screen get theirs first, a picture that would
+   *  cover one already placed waits until you zoom in. They never take the mouse: a click lands on the place. */
+  setBadges(src: Map<string, string> | null): void {
+    this.badgeSrc = src && src.size ? src : null;
+    for (const b of this.badges.values()) b.el.remove();
+    this.badges.clear();
+    this.renderBadges();
+  }
+  private renderBadges(): void {
+    this.badgesAt = performance.now();
+    if (!this.badgeSrc || !this.sized) return;
+    const gs = geo();
+    const k = this.t.k;
+    const rel = k / this.k0;
+    const m = 40;
+    const cand: { id: string; src: string; at: [number, number]; pref: string; x: number; y: number; side: number }[] = [];
+    for (const [id, src] of this.badgeSrc) {
+      let def = this.regionDefs.get(id);
+      let side0 = 0;
+      if (!def) {
+        // a prefecture over its towns: only while zoomed out, and before any town
+        if (id.length !== 2 || rel >= 3) continue;
+        def = prefDef(id);
+        side0 = 1e4;
+      }
+      const o = this.xfOf(def.pref);
+      const side = Math.sqrt(gs.mainArea(def)) * k * o[2];
+      if (side < (side0 ? 7 : 16)) continue;
+      const c = gs.center(def);
+      const [cx, cy] = this.fwd(o, c);
+      const x = cx * k + this.t.x, y = cy * k + this.t.y;
+      if (x < -m || y < -m || x > this.cw + m || y > this.ch + m || this.outsideInset(def.pref, x, y)) continue;
+      cand.push({ id, src, at: c, pref: def.pref, x, y, side: side + side0 });
+    }
+    cand.sort((a, b) => b.side - a.side);
+    const placed: number[] = [];
+    const keep = new Set<string>();
+    for (const c of cand) {
+      if (keep.size >= 160) break;
+      const size = c.side >= 1e4 ? Math.max(20, Math.min(54, (c.side - 1e4) * 0.9)) : Math.max(24, Math.min(68, c.side * 0.62));
+      const r = size / 2 + 3;
+      let hit = false;
+      for (let i = 0; i < placed.length && !hit; i += 3) {
+        const dx = placed[i] - c.x, dy = placed[i + 1] - c.y, rr = placed[i + 2] + r;
+        hit = dx * dx + dy * dy < rr * rr;
+      }
+      if (hit) continue;
+      placed.push(c.x, c.y, r);
+      keep.add(c.id);
+      let b = this.badges.get(c.id);
+      if (!b) {
+        const el = document.createElement('div');
+        el.className = 'map-badge';
+        const img = document.createElement('img');
+        img.referrerPolicy = 'no-referrer';
+        img.decoding = 'async';
+        img.alt = '';
+        img.src = c.src;
+        img.addEventListener('load', () => el.classList.add('show'), { once: true });
+        img.addEventListener('error', () => el.remove(), { once: true });
+        el.append(img);
+        if (c.id === this.hovered) el.classList.add('hover');
+        this.overlay.append(el);
+        b = { el, at: c.at, pref: c.pref };
+        this.badges.set(c.id, b);
+      }
+      b.el.style.setProperty('--s', `${size.toFixed(0)}px`);
+      this.placeBadge(b);
+    }
+    for (const [id, b] of this.badges) if (!keep.has(id)) { b.el.remove(); this.badges.delete(id); }
+  }
+  private placeBadge(b: Badge): void {
+    const [ax, ay] = this.fwd(this.xfOf(b.pref), b.at);
+    b.el.style.transform = `translate3d(${(ax * this.t.k + this.t.x).toFixed(1)}px, ${(ay * this.t.k + this.t.y).toFixed(1)}px, 0) translate(-50%, -50%)`;
+  }
+  private placeBadges(): void { for (const b of this.badges.values()) this.placeBadge(b); }
+
   /** Arrows from where you clicked to where the place was (result recap). */
   setArrows(list: Arrow[]): void {
     this.arrows = list;
@@ -2616,6 +2714,7 @@ export class MapView {
     this.mo.disconnect();
     clearTimeout(this.lodTimer);
     clearTimeout(this.namesTimer);
+    clearTimeout(this.badgeTimer);
     cancelAnimationFrame(this.frame);
     for (const v of this.vis.values()) clearTimeout(v.timer);
     this.buildQ.clear();

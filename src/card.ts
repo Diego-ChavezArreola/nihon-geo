@@ -6,6 +6,7 @@ import { db, flagUrl, wikiImg, type Landmark } from './data';
 import { carousel, slidesFromWiki, type Slide } from './carousel';
 import { memoPad } from './memo';
 import { placeById, sameName, sameReading, type Place } from './colorviews';
+import { addons } from './addons';
 
 export const sayBtn = (key: string, kana: string) =>
   `<button class="say" data-say="${esc(key)}" data-kana="${esc(kana)}" title="発音を聞く">${icon('volume')}</button>`;
@@ -50,8 +51,8 @@ export interface CardOpts {
   /** landmark card in the game: 次へ button at the bottom */
   onNext?: () => void;
   nextLabel?: string;
-  /** memo pad: 'open' = shown, 'auto' = folded unless the place already has a memo */
-  memo?: 'open' | 'auto';
+  /** memo pad: 'open' = shown (学習), 'folded' = behind a button until asked for */
+  memo?: 'open' | 'folded';
   /** element placed at the top of the card body (学習 bar) */
   head?: HTMLElement;
   /** ctrl+enter in the memo text (defaults to onNext) */
@@ -59,6 +60,8 @@ export interface CardOpts {
   submitLabel?: string;
   /** place card: chips for places with the same name / reading (自由探索; they carry data-place) */
   related?: boolean;
+  /** for the add-ons' card sections, by add-on name */
+  extra?: Record<string, unknown>;
 }
 
 /** YouTube thumbnail that turns into the player when clicked. */
@@ -104,6 +107,7 @@ export function landmarkCard(lm: Landmark, opts: CardOpts & { onClose?: () => vo
       <div class="memo-slot"></div>
       <p class="card-summary">${esc(lm.summary)}</p>
       <a class="card-link" href="${lm.wikiUrl}" target="_blank" rel="noopener">${icon('external')}Wikipedia で続きを読む</a>
+      <div class="x-slot"></div>
       ${video}
       ${opts.onNext ? `<button class="btn primary card-next">${opts.nextLabel ?? '次へ'} <kbd>enter</kbd></button>` : ''}
     </div>
@@ -111,9 +115,10 @@ export function landmarkCard(lm: Landmark, opts: CardOpts & { onClose?: () => vo
   const local: Slide[] = lm.image ? [{ src: lm.image, credit: `https://ja.wikipedia.org/wiki/File:${encodeURIComponent(lm.imageName ?? '')}` }] : [];
   mountGallery(el.querySelector('.gallery') as HTMLElement, 'lm:' + lm.id, lm.name, local);
   const slot = el.querySelector('.memo-slot')!;
-  if (opts.memo) slot.replaceWith(memoPad({ key: 'lm:' + lm.id, text: lm.name, photo: firstPhoto('lm:' + lm.id, lm.image ? lm.image : undefined), collapsed: opts.memo === 'auto', onSubmit: opts.onSubmit ?? opts.onNext, submitLabel: opts.submitLabel }));
+  if (opts.memo) slot.replaceWith(memoPad({ key: 'lm:' + lm.id, text: lm.name, photo: firstPhoto('lm:' + lm.id, lm.image ? lm.image : undefined), collapsed: opts.memo === 'folded', onSubmit: opts.onSubmit ?? opts.onNext, submitLabel: opts.submitLabel }));
   else slot.remove();
   if (opts.head) el.querySelector('.card-body')!.prepend(opts.head);
+  addonSections(el, { lm: lm.id }, opts);
   bindVideos(el);
   el.querySelector('.card-next')?.addEventListener('click', () => opts.onNext?.());
   el.querySelector('.card-close')?.addEventListener('click', () => opts.onClose?.());
@@ -161,17 +166,19 @@ export function placeCard(code: string, onClose: () => void, opts: CardOpts = {}
         ${wiki ? `<a class="card-link" href="https://ja.wikipedia.org/wiki/${encodeURIComponent(wiki.t)}" target="_blank" rel="noopener">${icon('external')}Wikipedia で続きを読む</a>` : ''}
         ${site ? `<a class="card-link site" href="${esc(site)}" target="_blank" rel="noopener" title="${esc(site)}">${icon('globe')}公式サイト<small>${esc(host(site))}</small></a>` : ''}
       </div>
+      <div class="x-slot"></div>
       ${lms.length ? `<div class="card-sub">ランドマーク</div><div class="card-chips">${lms.map((l) => `<button class="chip" data-lm="${l.id}">${icon('pin')}${esc(l.name)}</button>`).join('')}</div>` : ''}
       ${vids.length ? `<div class="card-sub">${icon('video')}スーツ旅行で見る</div><div class="card-videos">${vids.map((v, i) => videoHtml(v, 'スーツ 旅行 / Suit Travel', i > 0)).join('')}</div>` : ''}
       ${opts.related ? relatedHtml(code) : ''}
     </div>
   </aside>`);
   mountGallery(el.querySelector('.gallery') as HTMLElement, code, name);
+  addonSections(el, { code }, opts);
   el.querySelector('.card-flag')?.addEventListener('click', (e) => (e.currentTarget as HTMLElement).classList.toggle('big'));
   el.querySelector('.card-close')?.addEventListener('click', onClose);
   bindVideos(el);
   const slot = el.querySelector('.memo-slot')!;
-  if (opts.memo) slot.replaceWith(memoPad({ key: code, text: name, shape: code, flag, photo: firstPhoto(code), collapsed: opts.memo === 'auto', onSubmit: opts.onSubmit, submitLabel: opts.submitLabel }));
+  if (opts.memo) slot.replaceWith(memoPad({ key: code, text: name, shape: code, flag, photo: firstPhoto(code), collapsed: opts.memo === 'folded', onSubmit: opts.onSubmit, submitLabel: opts.submitLabel }));
   else slot.remove();
   if (opts.head) el.querySelector('.card-body')!.prepend(opts.head);
   return el;
@@ -210,4 +217,16 @@ export function layerCard(d: LayerCardData, onClose: () => void, onChip: (key: s
   el.querySelector('.card-close')!.addEventListener('click', onClose);
   el.querySelectorAll<HTMLElement>('[data-ly]').forEach((b) => b.addEventListener('click', () => onChip(b.dataset.ly!)));
   return el;
+}
+
+/** Each add-on's section, where the card keeps a slot for them. */
+function addonSections(card: HTMLElement, key: { code?: string; lm?: string }, opts: CardOpts): void {
+  const slot = card.querySelector('.x-slot') as HTMLElement;
+  for (const a of addons) {
+    if (!a.card) continue;
+    const s = document.createElement('div');
+    slot.before(s);
+    a.card(s, key, opts.extra?.[a.name]);
+  }
+  slot.remove();
 }

@@ -160,7 +160,7 @@ export interface PadOpts {
   photo?: string | null;
   /** the place's name: its characters can be stamped (whole name or one character) */
   text?: string | null;
-  /** start folded up unless the place already has a memo */
+  /** start folded up behind a button (it says 見る when the place already has a memo) */
   collapsed?: boolean;
   /** ctrl+enter in the notes */
   onSubmit?: () => void;
@@ -445,7 +445,10 @@ export function memoPad(o: PadOpts): HTMLElement {
       cur = 0;
       items = [...pages[0].items];
       ta.value = pages[0].text;
-      el.classList.remove('collapsed');
+      // folded pads stay folded: the button only says there is one to look at
+      const open = $('.memo-open');
+      open.innerHTML = `${icon('note')}記憶メモを見る${pages.length > 1 ? `<span class="dim">（${pages.length}）</span>` : ''}`;
+      open.classList.add('has');
       renderTabs();
     }
     loaded = true;

@@ -17,6 +17,7 @@ import { prefSummary } from './home';
 import { openPrefPicker } from '../prefpicker';
 import { CREDITS, loadStats, statsNow, loadRail, loadPeaks, loadLayerWiki, type LayerName, type LayerItem, type RailData, type PeaksData, type LayerWiki } from '../layers';
 import { layerCard, type LayerCardData } from '../card';
+import { addons, pictureMode, type ExploreAddon } from '../addons';
 
 /** Short konbini chain names for tooltips and credits. */
 const short = (name: string) => name.replace(/‐.*$/, '').replace('ファミリーマート', 'ファミマ').replace('セイコーマート', 'セコマ');
@@ -30,6 +31,9 @@ type Layer = ListKind;
  * cards open with the memo pad, and the ticked places are green on the map.
  */
 export function exploreScreen(arg?: unknown): Screen {
+  // 色分け and 地図 menus: the built-in entries and the add-ons' (theirs before 自分で塗る)
+  const VIEWS: [ColorView, string][] = [...COLOR_VIEWS.filter(([v]) => v !== 'paint'), ...addons.flatMap((a) => a.views ?? []), ...COLOR_VIEWS.filter(([v]) => v === 'paint')];
+  const LAYERS: [string, string][] = [...LAYER_MENU, ...addons.flatMap((a) => a.layers ?? [])];
   let learn = !!(arg as { learn?: boolean } | undefined)?.learn;
   let layer: Layer = learn ? kindOf(config.category) : 'pref';
   let wards = config.wards;
@@ -58,11 +62,11 @@ export function exploreScreen(arg?: unknown): Screen {
       </div>
       <div class="cb-group colors-group">
         <button class="cb-btn toggle" data-t="colors" title="色分け（c）">${icon('palette')}<span class="cv-label">色分け</span>${icon('chevron', 'cv-chev')}</button>
-        <div class="ex-colors hidden">${COLOR_VIEWS.map(([v, l]) => `<button class="ex-cv" data-cv="${v}">${l}</button>`).join('')}</div>
+        <div class="ex-colors hidden">${VIEWS.map(([v, l]) => `<button class="ex-cv" data-cv="${v}">${l}</button>`).join('')}</div>
       </div>
       <div class="cb-group layers-group">
         <button class="cb-btn toggle" data-t="layers" title="地図の表示">${icon('layers')}地図${icon('chevron', 'cv-chev')}</button>
-        <div class="ex-layers hidden">${LAYER_MENU.map(([k, l]) => `<button class="ex-cv ex-ly" data-ly="${k}">${l}</button>`).join('')}<div class="ly-credit"></div></div>
+        <div class="ex-layers hidden">${LAYERS.map(([k, l]) => `<button class="ex-cv ex-ly" data-ly="${k}">${l}</button>`).join('')}<div class="ly-credit"></div></div>
       </div>
       <div class="ex-search">
         ${icon('search')}<input placeholder="地名・読み・ローマ字で検索" spellcheck="false" autocomplete="off">
@@ -74,7 +78,7 @@ export function exploreScreen(arg?: unknown): Screen {
       <button class="icon-btn zout" title="ズームアウト">${icon('minus')}</button>
       <button class="icon-btn zfit" title="全体表示">${icon('scan')}</button>
     </div>
-    <div class="ex-legends"><div class="ex-legend ly-legend hidden"></div><div class="ex-legend cv-legend hidden"></div></div>
+    <div class="ex-legends"><div class="ex-legend ly-legend hidden"></div><div class="ex-legend cv-legend hidden"></div><div class="ex-legend x-panel hidden"></div></div>
     <div class="play-hints"></div>
     <div class="card-slot"></div>
   </section>`);
@@ -85,6 +89,18 @@ export function exploreScreen(arg?: unknown): Screen {
 
   const map = new MapView($('.map-wrap'));
   map.hoverNames = true;
+  // add-ons: what they show in 自由探索
+  const xPanel = $('.x-panel');
+  const xs: (ExploreAddon & { name: string })[] = addons.flatMap((a) => (a.explore ? [{ ...a.explore({
+    map, panel: xPanel,
+    layer: () => layer, setLayer: (l) => setLayer(l), mapIds: (c) => mapIds(c), goPlace: (id) => goPlace(id), view: () => view,
+    picked: () => legend.find((e) => e.key === pickedLegend)?.ids ?? null,
+    layerOn: (k) => !!config.mapLayers[k], refresh: () => applyColors(),
+    resetHighlights: () => map.setHighlights(hlIds.length ? hlIds.flatMap(mapIds) : addonHighlights() ?? []),
+  }), name: a.name }] : []));
+  const addonHighlights = () => xs.map((x) => x.highlights?.()).find(Boolean) ?? null;
+  const overlays = () => xs.forEach((x) => x.overlay?.());
+  const cardExtra = () => Object.fromEntries(xs.map((x) => [x.name, x.card]));
   const lmById = new Map(db.landmarks.map((l) => [l.id, l]));
   map.tooltipText = (id) => {
     const lm = lmById.get(id);
@@ -93,6 +109,11 @@ export function exploreScreen(arg?: unknown): Screen {
   };
   /** The numbers behind the konbini / population colours, for the tooltip. */
   function statLine(id: string): string {
+    const pre = xs.map((x) => x.tipPrefix?.(id) ?? '').join('');
+    for (const x of xs) { const t = x.tooltip?.(id, view); if (t != null) return pre + t; }
+    return pre + statLineOf(id);
+  }
+  function statLineOf(id: string): string {
     if (view === 'samename') {
       const p = placeById(id);
       if (!p) return '';
@@ -161,7 +182,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     const category = categoryOf(layer);
     const s: GameSettings = {
       category,
-      mode: category === 'landmark' && config.mode === 'flag' ? 'click' : config.mode,
+      mode: category === 'landmark' && (config.mode === 'flag' || pictureMode(config.mode)) ? 'click' : config.mode,
       difficulty: config.difficulty === 'hard' ? 'hard' : 'easy',
       count: 0,
       prefs: category === 'muni' ? config.muniPrefs : category === 'landmark' ? config.landmarkPrefs : [],
@@ -219,6 +240,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     el.querySelector('[data-t="furi"]')!.classList.toggle('active', config.furigana);
     applyColors();
     if (hlIds.length) map.setHighlights(hlIds.flatMap(mapIds));
+    else map.setHighlights(addonHighlights() ?? []);
     renderHints();
   }
 
@@ -269,8 +291,8 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     return b;
   }
   const cardOpts = (id: string): CardOpts => learn
-    ? { memo: 'open', head: learnBar(id), onSubmit: doneNext, submitLabel: '覚えた→次へ', related: true }
-    : { memo: 'auto', related: true };
+    ? { memo: 'open', head: learnBar(id), onSubmit: doneNext, submitLabel: '覚えた→次へ', related: true, extra: cardExtra() }
+    : { memo: 'folded', related: true, extra: cardExtra() };
 
   /** Bring a place into view without jumping around when it is already well visible. */
   function focus(id: string): void {
@@ -356,7 +378,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   map.onLayerClick = (item) => { playClick(); void openLayerItem(item); };
 
   // ---------------------------------------------------------- colour views (色分け)
-  let view: ColorView = config.colorView;
+  let view: ColorView = VIEWS.some(([v]) => v === config.colorView) ? config.colorView : 'none';
   let brush = PAINT[0];
   let erasing = false;
   let legend: LegendEntry[] = [];
@@ -365,17 +387,20 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   function applyColors(): void {
     if (STAT_VIEWS.includes(view) && !statsNow()) { loadStats().then(() => applyColors(), (e) => console.warn('stats', e)); }
     const r = colorsFor(view, layer === 'muni' ? 'muni' : 'pref', map.regionIds());
-    map.setTints(view === 'none' ? null : r.tints);
+    // an add-on showing something of its own colours over any 色分け
+    const over = xs.map((x) => x.tints?.()).find(Boolean);
+    map.setTints(over ?? (view === 'none' ? null : r.tints));
     legend = r.legend;
     if (pickedLegend && !legend.some((e) => e.key === pickedLegend)) pickedLegend = null;
+    overlays();
     renderLegend();
-    const cvName = COLOR_VIEWS.find(([v]) => v === view)![1].replace(/（.*$/, '');
+    const cvName = VIEWS.find(([v]) => v === view)![1].replace(/（.*$/, '');
     el.querySelector('.cv-label')!.textContent = view === 'none' ? '色分け' : `色分け：${cvName}`;
     el.querySelector('[data-t="colors"]')!.classList.toggle('active', view !== 'none');
     el.querySelectorAll<HTMLElement>('.ex-cv[data-cv]').forEach((b) => b.classList.toggle('on', b.dataset.cv === view));
   }
   function renderLegend(): void {
-    legendEl.classList.toggle('hidden', view === 'none');
+    legendEl.classList.toggle('hidden', view === 'none' || xs.some((x) => x.hidesLegend?.()));
     if (view === 'none') return;
     if (view === 'paint') {
       const n = Object.keys(getPaint()).filter((id) => map.hasRegion(id)).length;
@@ -387,11 +412,12 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
           ${n ? '<button class="lg-clear">全部消す</button>' : ''}</div>`;
       return;
     }
-    legendEl.innerHTML = `<div class="lg-title">${icon('palette')}${esc(COLOR_VIEWS.find(([v]) => v === view)![1])}</div>`
+    legendEl.innerHTML = `<div class="lg-title">${icon('palette')}${esc(VIEWS.find(([v]) => v === view)![1])}</div>`
       + legend.map((e) => `<button class="lg-item ${pickedLegend === e.key ? 'on' : ''}" data-lg="${esc(e.key)}" style="--c:${e.color}" title="${pickedLegend === e.key ? 'もう一度クリックで全部の色に戻す' : 'クリックでこの色の場所だけ表示'}"><i></i><span>${esc(e.label)}</span><b>${e.ids.length}</b></button>`).join('')
       + `<div class="lg-hint">${pickedLegend ? 'もう一度クリックで全部の色に戻す' : '項目をクリックでその場所だけ表示'}</div>`
       + (view === 'konbini' ? `<div class="lg-hint lg-src">${esc(CREDITS.konbini)}（${statsNow()?.konbini.chains.map((c) => `${short(c.name)} ${c.asOf}`).join('・') ?? ''}）</div>` : '')
-      + (view === 'popchange' || view === 'pop' || view === 'density' ? `<div class="lg-hint lg-src">${esc(CREDITS.census)}</div>` : '');
+      + (view === 'popchange' || view === 'pop' || view === 'density' ? `<div class="lg-hint lg-src">${esc(CREDITS.census)}</div>` : '')
+      + xs.map((x) => x.source?.(view) ?? '').join('');
   }
   function setView(v: ColorView): void {
     view = v;
@@ -431,13 +457,14 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     const e2 = legend.find((x) => x.key === pickedLegend);
     map.setHighlights(e2 ? e2.ids : hlIds.flatMap(mapIds));
     if (e2?.ids.length) map.fitRegions(e2.ids, 650, 40);
+    overlays();
     renderLegend();
   });
 
   // ---------------------------------------------------------- search
   // すべて = name / reading / rōmaji match; 同じ読み = places read the same (written differently);
   // 同じ名前 = places written the same (maybe read differently). Limited to the 範囲 when the filter is on.
-  type Hit = { kind: 'pref' | 'muni' | 'lm'; id: string; name: string; kana: string; sub: string; diff?: boolean };
+  type Hit = { kind: 'pref' | 'muni' | 'lm' | 'x'; id: string; name: string; kana: string; sub: string; diff?: boolean; icon?: string; pick?: () => void };
   type Tab = 'all' | 'reading' | 'name';
   type Group = { title: string; note: string; hits: Hit[] };
   let tab: Tab = 'all';
@@ -453,6 +480,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   /** Region ids on the current map for a place (a ward ↔ its city depending on 政令市＝市／区). */
   function mapIds(id: string): string[] {
     if (lmById.has(id)) return [id];
+    if (id.startsWith('x:')) return [];
     if (id.length === 2) return layer === 'muni' ? [] : [id];
     if (layer !== 'muni') return [];
     const m = db.muniByCode.get(id);
@@ -478,6 +506,8 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
       if (!inScope(l.pref)) continue;
       if (test(l.name, l.kana) || l.alt.some((a) => kana && a.startsWith(kana))) all.push({ kind: 'lm', id: l.id, name: l.name, kana: l.kana, sub: `${l.place}・${l.kana}` });
     }
+    // the add-ons' own results
+    for (const x of xs) for (const r of x.search?.(q, kana) ?? []) all.push({ kind: 'x', id: `x:${all.length}`, name: r.name, kana: r.kana, sub: r.sub, icon: r.icon, pick: r.pick });
     // keys to group by: what was typed, then what the best matches are called / read
     const seeds = found.slice(0, 8);
     const readKeys = [...new Set([...(kana && sameReading(kana).length ? [kana] : []), ...seeds.map((p) => p.baseKana)])].slice(0, 8);
@@ -510,7 +540,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     const count = (t: Tab) => tabs[t].reduce((n, g) => n + g.hits.length, 0);
     const scopeLabel = prefSummary(scopePrefs(), '全国');
     let i = 0;
-    const row = (x: Hit) => `<button class="ex-hit ${i === hi ? 'sel' : ''} ${x.diff ? 'diff' : ''}" data-i="${i++}">${icon(x.kind === 'lm' ? 'pin' : 'map')}<b>${config.furigana ? ruby(x.name, x.kana) : esc(x.name)}</b><small>${esc(x.sub)}</small></button>`;
+    const row = (x: Hit) => `<button class="ex-hit ${i === hi ? 'sel' : ''} ${x.diff ? 'diff' : ''} ${x.kind === 'x' ? 'xhit' : ''}" data-i="${i++}">${icon(x.icon ?? (x.kind === 'lm' ? 'pin' : 'map'))}<b>${config.furigana ? ruby(x.name, x.kana) : esc(x.name)}</b><small>${esc(x.sub)}</small></button>`;
     const body = gs.length
       ? gs.map((g) => `${g.title ? `<div class="ex-group"><b>${esc(g.title)}</b><span>${esc(g.note)}</span></div>` : ''}${g.hits.map(row).join('')}`).join('')
       : `<div class="ex-none">${tab === 'all' ? '見つかりません' : tab === 'reading' ? '同じ読みの場所はありません' : '同じ名前の場所はありません'}${scoped ? '（範囲内）' : ''}</div>`;
@@ -534,8 +564,9 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     tabs = { all: [], reading: [], name: [] };
     flat = [];
     hlIds = [];
-    if (!pickedLegend) map.setHighlights([]);
+    if (!pickedLegend) map.setHighlights(addonHighlights() ?? []);
   }
+
   /** Open any place from a search result / card chip, switching the layer if needed. */
   function goPlace(id: string, fly = true): void {
     if (lmById.has(id)) return openLandmark(id, fly);
@@ -560,10 +591,11 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     input.blur();
     if (tab === 'all') { input.value = ''; closeResults(); }
     else { hi = flat.indexOf(x); renderHits(); } // browsing a group: keep the list open
+    if (x.pick) { playClick(); x.pick(); return; }
     goPlace(x.id);
   }
   function showAllOnMap(): void {
-    const ids = flat.map((x) => x.id);
+    const ids = flat.filter((x) => x.kind !== 'x').map((x) => x.id);
     if (!ids.length) return;
     if (layer !== 'muni' && ids.some((id) => id.length > 2 && !lmById.has(id))) setLayer('muni');
     if (ids.some((id) => lmById.has(id)) && !pins && layer !== 'lm') { pins = true; build(); }
@@ -652,7 +684,9 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     el.querySelectorAll<HTMLElement>('.ex-ly').forEach((b) => b.classList.toggle('on', L[b.dataset.ly as LayerName]));
     const on = LAYER_MENU.map(([k]) => k).filter((k) => L[k]);
     el.querySelector('[data-t="layers"]')!.classList.toggle('active', on.some((k) => k !== 'sea'));
-    el.querySelector('.ly-credit')!.innerHTML = [...new Set(on.map((k) => CREDITS[k]))].map(esc).join('<br>');
+    const xOn = LAYERS.slice(LAYER_MENU.length).map(([k]) => k).filter((k) => L[k]);
+    el.querySelector('.ly-credit')!.innerHTML = [...new Set([...on.map((k) => CREDITS[k]), ...xOn.flatMap((k) => xs.map((x) => x.credit?.(k) ?? '').filter(Boolean))])].map(esc).join('<br>');
+    overlays();
     void renderLayerLegend();
   }
 
@@ -663,7 +697,8 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   const lyLegend = $('.ly-legend');
   async function renderLayerLegend(): Promise<void> {
     const L = config.mapLayers;
-    const any = L.shinkansen || L.rail || L.peaks || L.volcanoes || L.sea;
+    const xOn = LAYERS.slice(LAYER_MENU.length).map(([k]) => k).filter((k) => L[k]);
+    const any = L.shinkansen || L.rail || L.peaks || L.volcanoes || L.sea || xOn.length > 0;
     if (L.shinkansen || L.rail) railD ??= await loadRail().catch(() => null);
     if (L.peaks || L.volcanoes) peaksD ??= await loadPeaks().catch(() => null);
     // a pick whose layer was switched off goes away
@@ -682,6 +717,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     if (L.rail) parts.push(`<div class="ly-sec">在来線・私鉄</div><div class="ly-grid">${item('jr', 'JR', 'var(--text-color)', '', 'thin')}${item('other', '私鉄・その他', 'var(--sub-color)', '', 'thin')}</div>`);
     if (L.peaks && peaksD) parts.push(`<div class="ly-sec">山</div>${item('high', '都道府県の最高地点', 'var(--main-color)', peaksD.high.length, 'tri')}${item('peak', '主な山', 'color-mix(in srgb, var(--text-color) 65%, var(--sub-color))', peaksD.peaks.length, 'tri')}`);
     if (L.volcanoes && peaksD) parts.push(`<div class="ly-sec">火山</div>${item('watch', '常時観測火山', 'var(--error-color)', peaksD.volcanoes.filter((v) => v.watch).length, 'cone')}${item('volc', 'その他の活火山', 'var(--error-color)', peaksD.volcanoes.filter((v) => !v.watch).length, 'cone hollow')}`);
+    for (const k of xOn) for (const x of xs) parts.push(x.layerLegend?.(k) ?? '');
     lyLegend.classList.toggle('folded', legendFolded);
     lyLegend.innerHTML = `<button class="lg-title ly-fold" title="たたむ／ひらく">${icon('layers')}地図の表示${icon('chevron', 'ly-chev')}</button><div class="ly-body">${parts.join('')}
       <div class="lg-hint">${layerFocus ? 'もう一度クリックで全部表示' : '項目をクリックでそれだけ表示・地図の記号をクリックで詳細'}</div></div>`;
@@ -776,7 +812,13 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
   build();
   if (learn) { const l = ensureList(); l.setKind(layer, wards); }
   setInsets();
-  void map.ready.then(() => (learn ? fitList(0) : map.fitAll(0)));
+  void map.ready.then(() => {
+    learn ? fitList(0) : map.fitAll(0);
+    // another screen asked for a place: a prefecture / municipality code or a landmark id
+    const open = (arg as { open?: string } | undefined)?.open;
+    if (open && (lmById.has(open) || db.prefByCode.has(open) || db.muniByCode.has(open))) goPlace(open);
+    for (const x of xs) x.open?.(arg);
+  });
 
   return {
     el,
@@ -792,7 +834,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
       if (e.key === '0') { learn ? fitList(650) : map.fitAll(650); return true; }
       if (e.key === 'n') { names = !names; map.setShowNames(names); el.querySelector('[data-t="names"]')!.classList.toggle('active', names); return true; }
       if (e.key === 'f') { toggleFuri(); return true; }
-      if (e.key === 'c') { const order = COLOR_VIEWS.map(([v]) => v); setView(order[(order.indexOf(view) + 1) % order.length]); return true; }
+      if (e.key === 'c') { const order = VIEWS.map(([v]) => v); setView(order[(order.indexOf(view) + 1) % order.length]); return true; }
       if (e.key === 'l') { playClick(); setLearn(!learn); return true; }
       if (!learn) return;
       if (e.key === 'ArrowDown') { step(1); return true; }

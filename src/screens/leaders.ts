@@ -30,6 +30,7 @@ export function leadersScreen(): Screen {
     category: base.category, mode: base.mode, difficulty: base.difficulty === 'learn' ? 'easy' : base.difficulty, count: base.count,
     muniPrefs: [...config.muniPrefs], landmarkPrefs: [...config.landmarkPrefs], wards: config.wards, northern: config.northern,
   };
+  if (!(sel.mode in MODE)) sel.mode = 'click';
   const el = h(`<section class="leaders">
     <div class="lb-head">
       <div><h2>${icon('trophy')}ランキング</h2><p class="dim">ログインして遊ぶと、自己ベストが記録されます。</p></div>
@@ -174,7 +175,7 @@ export function leadersScreen(): Screen {
     if (k === 'count') sel.count = Number(v);
     else if (k === 'northern') sel.northern = v === '1';
     else (sel as Record<string, unknown>)[k] = v;
-    if (sel.category === 'landmark' && sel.mode === 'flag') sel.mode = 'click';
+    if ((sel.category === 'landmark' && sel.mode === 'flag') || !(sel.mode in MODE)) sel.mode = 'click'; // add-on modes have no ランキング
     if (sel.mode === 'yomi' && sel.difficulty === 'hard') sel.difficulty = 'easy';
     void render();
   });

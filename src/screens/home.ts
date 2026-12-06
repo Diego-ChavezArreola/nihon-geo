@@ -9,6 +9,7 @@ import type { GameSettings } from '../game';
 import { listItems, kindOf, isLearned } from '../learn';
 import { memoKeys } from '../memo';
 import { audioKey } from '../voice';
+import { addons, pictureMode } from '../addons';
 
 /** Question counts: round steps that are clearly smaller than the pool, then 全部 (0). 41 places → 10 · 20 · 全部. */
 const STEPS = [10, 20, 50, 100];
@@ -23,14 +24,18 @@ export function fitCount(n: number, pool: number): number {
 }
 /** How many places a game with these settings draws from. */
 export function poolSize(s: Pick<GameSettings, 'category' | 'mode' | 'prefs' | 'wards' | 'northern'>): number {
-  if (s.category === 'pref') return s.mode === 'flag' ? db.prefs.filter((p) => db.flags[p.code]).length : 47;
-  if (s.category === 'muni') return muniCount(s.prefs, s.wards, s.northern, s.mode === 'flag');
+  if (s.category === 'pref') return s.mode === 'flag' || pictureMode(s.mode) ? db.prefs.filter((p) => hasPic(p.code, s.mode)).length : 47;
+  if (s.category === 'muni') return muniCount(s.prefs, s.wards, s.northern, s.mode);
   return landmarkCount(s.prefs);
 }
 
-export function muniCount(prefs: string[], wards = config.wards, northern = config.northern, flagsOnly = config.mode === 'flag'): number {
+/** Picture modes (旗, an add-on's) only ask places that have a picture. */
+const hasPic = (code: string, mode: string) => (mode === 'flag' ? !!db.flags[code] : pictureMode(mode)?.has(code) ?? true);
+/** The mode to play: picture modes don't do landmarks, and an add-on's waits for its pictures. */
+const playMode = (c: string, mode: string) => (c === 'landmark' && (mode === 'flag' || pictureMode(mode))) || (pictureMode(mode) && !pictureMode(mode)!.ready()) ? 'click' : mode;
+export function muniCount(prefs: string[], wards = config.wards, northern = config.northern, mode: string = config.mode): number {
   const set = new Set(prefs);
-  const ok = (code: string) => !flagsOnly || !!db.flags[code];
+  const ok = (code: string) => hasPic(code, mode);
   let n = 0;
   for (const m of db.munis) {
     if (!set.has(m.pref)) continue;
@@ -49,7 +54,7 @@ export function landmarkCount(prefs: string[]): number {
 export function currentSettings(): GameSettings {
   const c = config.category;
   const s: GameSettings = {
-    category: c, mode: c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode,
+    category: c, mode: playMode(c, config.mode),
     difficulty: config.mode === 'yomi' && config.difficulty === 'hard' ? 'easy' : config.difficulty,
     count: 0,
     prefs: c === 'muni' ? config.muniPrefs : c === 'landmark' ? config.landmarkPrefs : [],
@@ -95,11 +100,12 @@ export function homeScreen(): Screen {
   const render = () => {
     const c = config.category;
     el.querySelectorAll('.cat[data-cat]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cat === c));
-    const mode = c === 'landmark' && config.mode === 'flag' ? 'click' : config.mode;
+    const mode = playMode(c, config.mode);
     const cur = currentSettings();
     const pool = poolSize(cur);
     const modes: [string, string][] = [['click', `${icon('mouse')}クリック`], ['reading', `${icon('keyboard')}読み方`], ['yomi', `${icon('type')}読みだけ`]];
     if (c !== 'landmark') modes.push(['flag', `${icon('flag')}旗`]);
+    if (c !== 'landmark') for (const m of addons.flatMap((a) => a.pictureModes ?? [])) if (m.ready()) modes.push([m.id, m.label]);
     let html = group('mode', modes, mode);
     html += '<div class="cb-sep"></div>';
     const diffs: [string, string][] = [['easy', 'かんたん'], ['hard', 'むずかしい'], ['hardcore', `${icon('skull')}ハードコア`], ['learn', `${icon('book')}学習`]];
@@ -126,6 +132,8 @@ export function homeScreen(): Screen {
       ? '名前が出たら、地図上の場所をクリック。'
       : mode === 'flag'
         ? '旗だけを見て、その自治体を地図でクリック。答えると名前がわかる。'
+        : pictureMode(mode)
+        ? pictureMode(mode)!.hint(c)
         : mode === 'yomi'
         ? '地名が出たら、読み方をローマ字で入力するだけ（地図はクリックしない。場所は地図に表示される）。IMEの予測変換は使えません。'
         : '地図で場所を選んで、読み方をローマ字で入力（自動でひらがなに変換）。IMEの予測変換は使えません。';
@@ -175,7 +183,7 @@ export function homeScreen(): Screen {
     }
     if (b?.dataset.k) {
       const k = b.dataset.k, v = b.dataset.v!;
-      if (k === 'mode') setConfig('mode', v as 'click' | 'reading' | 'flag' | 'yomi');
+      if (k === 'mode') setConfig('mode', v);
       if (k === 'difficulty') setConfig('difficulty', v as 'easy' | 'hard' | 'hardcore' | 'learn');
       if (k === 'learnOrder') setConfig('learnOrder', v as 'geo' | 'random');
       if (k === 'count') setConfig('count', { ...config.count, [config.category]: Number(v) });
@@ -189,6 +197,7 @@ export function homeScreen(): Screen {
   });
 
   render();
+  addEventListener('addon-ready', () => { if (el.isConnected) render(); }); // an add-on's picture mode appears once its pictures are in
   const bg = homeBackground(el);
   return {
     el,

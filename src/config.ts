@@ -1,14 +1,14 @@
 // User settings, persisted in localStorage (monkeytype-style config object).
 import type { LayerSet } from './layers';
 export type Category = 'pref' | 'muni' | 'landmark';
-/** yomi = 読みだけ: type the reading of the shown name, no pointing on the map */
-export type Mode = 'click' | 'reading' | 'flag' | 'yomi';
+/** yomi = 読みだけ: type the reading of the shown name, no pointing on the map; any other string: an add-on's picture mode */
+export type Mode = 'click' | 'reading' | 'flag' | 'yomi' | (string & {});
 /** learn = 学習: no test – スタート opens the map with the study list (自由探索 with 学習 on) */
 export type Difficulty = 'easy' | 'hard' | 'hardcore' | 'learn';
 export type LearnOrder = 'geo' | 'random';
 export type CursorLabel = 'right' | 'below-right' | 'below' | 'above' | 'left' | 'off';
 export type CursorStyle = 'default' | 'crosshair' | 'dot' | 'ring' | 'crossdot' | 'image';
-export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint' | 'konbini' | 'popchange' | 'pop' | 'density' | 'gyo' | 'nchars' | 'kanji' | 'samename';
+export type ColorView = 'none' | 'suffix' | 'type' | 'region' | 'paint' | 'konbini' | 'popchange' | 'pop' | 'density' | 'gyo' | 'nchars' | 'kanji' | 'samename' | (string & {}); // other strings: add-on views
 
 export interface Config {
   theme: string;
@@ -54,7 +54,8 @@ export interface Config {
   /** 自由探索: colouring of the map ('none' | 'suffix' | 'type' | 'region' | 'paint') */
   colorView: ColorView;
   /** extra map layers: sea depth (every map) and, in 自由探索, rail / mountains / volcanoes */
-  mapLayers: LayerSet;
+  /** the built-in layers, and add-ons' by their names */
+  mapLayers: LayerSet & Record<string, boolean>;
   /** 自由探索 search: only inside the 範囲 (the prefectures picked for 市区町村) */
   searchScoped: boolean;
   // last used game settings

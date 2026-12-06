@@ -24,6 +24,7 @@ import { icon } from './icons';
 import { config } from './config';
 import { applyTheme, applyFont } from './theme';
 import { loadCore } from './data';
+import { addons, loadAddons } from './addons';
 import { prewarmMaps } from './map';
 import { initMemos } from './memo';
 import { initBackup } from './backup';
@@ -54,6 +55,7 @@ function shell(): void {
     <nav id="nav">
       <button class="nav-btn" data-go="home" title="ホーム">${icon('map')}</button>
       <button class="nav-btn" data-go="explore" title="自由探索">${icon('compass')}</button>
+      ${addons.flatMap((a) => a.nav ?? []).map((n) => `<button class="nav-btn" data-go="${n.go}" title="${n.title}">${icon(n.icon)}</button>`).join('')}
       <button class="nav-btn" data-go="leaders" title="ランキング">${icon('trophy')}</button>
       <button class="nav-btn" data-go="about" title="このアプリについて">${icon('info')}</button>
       <button class="nav-btn" data-go="settings" title="設定">${icon('settings')}</button>
@@ -122,11 +124,13 @@ window.addEventListener('pointerdown', () => preloadSounds(), { once: true });
 window.addEventListener('keydown', () => preloadSounds(), { once: true });
 
 loadCore((f) => (fill.style.width = `${Math.round(f * 100)}%`))
+  .then(loadAddons)
   .then(() => {
     shell();
     loader.classList.add('done');
     window.setTimeout(() => loader.remove(), 400);
     void go('home');
+    for (const a of addons) a.start?.();
     void initMemos();
     initBackup();
     // triangulate the overview map in background workers while the home screen is up

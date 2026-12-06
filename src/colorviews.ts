@@ -5,6 +5,7 @@
 import { db, type Muni } from './data';
 import { dataChanged, type ColorView } from './config';
 import { statsNow } from './layers';
+import { addons } from './addons';
 
 export interface LegendEntry { key: string; label: string; sub?: string; color: string; ids: string[] }
 export interface ColorResult { tints: Map<string, string>; legend: LegendEntry[] }
@@ -50,6 +51,7 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
   };
   const put = (id: string, e: LegendEntry) => { tints.set(id, e.color); e.ids.push(id); };
   if (view === 'none') return { tints, legend };
+  for (const a of addons) { const r = a.colors?.(view, layer, ids); if (r) return r; }
   if (view === 'paint') {
     const paint = getPaint();
     for (const c of PAINT) entry(c, '', paintColor(c));
@@ -179,9 +181,19 @@ const DENSITY: { pref: Classes; muni: Classes } = {
   pref: [[100, '100人/km² 未満'], [200, '100〜200人/km²'], [400, '200〜400人/km²'], [1000, '400〜1,000人/km²'], [Infinity, '1,000人/km² 以上']],
   muni: [[25, '25人/km² 未満'], [100, '25〜100人/km²'], [400, '100〜400人/km²'], [1500, '400〜1,500人/km²'], [5000, '1,500〜5,000人/km²'], [Infinity, '5,000人/km² 以上']],
 };
+/** Up to n classes with about as many values in each: each class's upper bound (repeats merged). */
+export function evenClasses(vals: number[], n = 5): number[] {
+  const v = [...vals].sort((a, b) => a - b);
+  return [...new Set(Array.from({ length: Math.min(n, v.length) }, (_, i) => v[Math.min(v.length - 1, Math.ceil((v.length * (i + 1)) / n) - 1)]))];
+}
+/** 「3〜5 枚」: class i of evenClasses' bounds over whole numbers from `min`; the last one open ended. */
+export function classLabel(bounds: number[], i: number, min: number, unit = ''): string {
+  const lo = i ? bounds[i - 1] + 1 : min, hi = bounds[i];
+  return lo >= hi ? `${hi}${unit}` : i === bounds.length - 1 ? `${lo}${unit}以上` : `${lo}〜${hi}${unit}`;
+}
 /** Sequential: from just off the plain land to the theme's own colour — or, when that is too close to the land
  *  (a theme whose land and accent share a hue), whichever of its colours stands furthest from it. */
-function seqColors(n: number): string[] {
+export function seqColors(n: number): string[] {
   const land = mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58);
   const L = oklab(land);
   const far = (h: string) => { const q = oklab(h); return Math.hypot(q[0] - L[0], q[1] - L[1], q[2] - L[2]); };
@@ -251,8 +263,8 @@ function oklab(hex: string): Lab {
 }
 const hexOf = (c: number[]) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
 /** `a` at weight t, `b` at 1 − t. */
-const mixHex = (a: string, b: string, t: number) => { const x = rgbOf(a), y = rgbOf(b); return hexOf(x.map((v, i) => v * t + y[i] * (1 - t))); };
-const themeVar = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888888';
+export const mixHex = (a: string, b: string, t: number) => { const x = rgbOf(a), y = rgbOf(b); return hexOf(x.map((v, i) => v * t + y[i] * (1 - t))); };
+export const themeVar = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888888';
 const slotColor = (s: Slot, shade: 0 | 1 = 0) => themeVar(`--pal-${s}${shade ? '-2' : ''}`);
 /** The palette hue the theme's main colour belongs to (its caret's or sub colour's when the main colour is grey). */
 function mainSlot(): Slot {
