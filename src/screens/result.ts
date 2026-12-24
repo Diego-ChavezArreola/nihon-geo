@@ -7,9 +7,9 @@ import type { Game, GameSettings } from '../game';
 import { playClick } from '../sound';
 import { submitRun, currentUser, onlineEnabled } from '../online';
 import { MapView } from '../map';
+import { themeVar } from '../colorviews';
 import { quizScene } from './play';
 
-const YOU = '#f2c037'; // where you clicked instead: the same yellow as the map's strike colour
 const CAT = { pref: '県', muni: '市区町村', landmark: 'ランドマーク' };
 
 export function resultScreen(arg: unknown): Screen {
@@ -112,6 +112,7 @@ export function resultScreen(arg: unknown): Screen {
     const apply = () => {
       m.clearStates();
       m.clearLabels();
+      const YOU = themeVar('--strike'); // where you clicked instead: the map's strike yellow
       const tints = new Map<string, string>();
       const pick = sel ? missOf.get(sel) : undefined;
       if (pick) {

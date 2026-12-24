@@ -1,7 +1,7 @@
 import { h, type Screen, esc, toast, confirmDanger } from '../ui';
 import { icon } from '../icons';
 import { config, setConfig, resetConfig, clearBests, type Config } from '../config';
-import { THEME_NAMES, THEMES, setTheme, previewTheme, clearPreview, FONTS, applyFont } from '../theme';
+import { THEME_NAMES, THEMES, themeInk, setTheme, setThemeLook, previewTheme, clearPreview, FONTS, applyFont } from '../theme';
 import { CLICK_SOUNDS, ERROR_SOUNDS, playClick, playWrong, playCorrect, preloadSounds } from '../sound';
 import { speak, lookupSource, clearSourceCache } from '../voice';
 import { applyCursor, cursorSvg, cursorColor, imageToCursor } from '../cursor';
@@ -20,7 +20,8 @@ function curPreview(v: CursorStyle): string {
   return cursorSvg(v, cursorColor(), Math.min(config.cursorSize, 30));
 }
 
-export function settingsScreen(): Screen {
+/** `arg.row`: open at that setting and point it out. */
+export function settingsScreen(arg?: unknown): Screen {
   const el = h(`<section class="settings">
     <div class="set-nav"><a data-sec="sound">音</a><a data-sec="look">見た目</a><a data-sec="cursor">カーソル</a><a data-sec="game">ゲーム</a><a data-sec="map">地図</a><a data-sec="data">データ</a><a data-sec="danger" class="danger">危険ゾーン</a></div>
     <div class="set-body"></div>
@@ -66,11 +67,12 @@ export function settingsScreen(): Screen {
         <div class="set-opts"><input type="range" class="vol" min="0" max="1" step="0.05" value="${config.volume}"><span class="vol-val">${Math.round(config.volume * 100)}%</span></div></div>
 
       <h3 id="sec-look">${icon('palette')}見た目</h3>
+      ${row('themeLook', 'テーマの配色', '新しい色＝文字や境界線が読みやすいように、全テーマの色を整えたもの。前の色＝以前のままの色。', [['new', '新しい色'], ['old', '前の色']], config.themeLook)}
       <div class="set-row wide" data-key="theme"><div class="set-text"><h4>テーマ</h4><p>${THEME_NAMES.length} テーマ（monkeytype と tinted-theming から）。ホバーでプレビュー、クリックで決定。<kbd>esc</kbd> のコマンドからも変更できます。</p></div>
         <input class="theme-search" placeholder="テーマを検索…" value="${esc(themeFilter)}">
         <div class="theme-grid">${THEME_NAMES.filter((n) => n.includes(themeFilter.toLowerCase().replace(/ /g, '_'))).map((n) => {
           const t = THEMES[n];
-          return `<button class="theme-btn ${n === config.theme ? 'active' : ''}" data-theme="${n}" style="background:${t[0]};color:${t[5]}"><span>${n.replace(/_/g, ' ')}</span><i style="background:${t[1]}"></i><i style="background:${t[3]}"></i></button>`;
+          return `<button class="theme-btn ${n === config.theme ? 'active' : ''}" data-theme="${n}" style="background:${t[0]};color:${themeInk(n)}"><span>${n.replace(/_/g, ' ')}</span><i style="background:${t[1]}"></i><i style="background:${t[3]}"></i></button>`;
         }).join('')}</div></div>
       ${row('font', 'フォント', '日本語フォント。英数字は Lexend Deca。', FONTS.map((f) => [f, `<span style="font-family:'${f}'">${f}</span>`] as Opt), config.font, 'wrap')}
       ${row('colorMode', '正誤の色', 'クラシック＝正解は緑・不正解は赤。テーマ＝テーマのメイン色とエラー色。', [['classic', 'クラシック'], ['theme', 'テーマ']], config.colorMode)}
@@ -156,6 +158,7 @@ export function settingsScreen(): Screen {
       case 'correctSound': setConfig('correctSound', v as Config['correctSound']); playCorrect(4); break;
       case 'font': setConfig('font', v); applyFont(v); break;
       case 'colorMode': setConfig('colorMode', v as Config['colorMode']); document.documentElement.dataset.colors = v; break;
+      case 'themeLook': void setThemeLook(v as Config['themeLook']); break;
       case 'fadeDelay': setConfig('fadeDelay', Number(v)); break;
       case 'labelTime': setConfig('labelTime', Number(v)); break;
       case 'strictSuffix': setConfig('strictSuffix', v === '1'); break;
@@ -258,6 +261,12 @@ export function settingsScreen(): Screen {
   });
 
   render();
+  const target = (arg as { row?: string } | undefined)?.row;
+  if (target) requestAnimationFrame(() => { // (once the screen is on the page)
+    const r = body.querySelector<HTMLElement>(`.set-row[data-key="${target}"]`);
+    r?.scrollIntoView({ block: 'center' });
+    r?.classList.add('pointed');
+  });
   return {
     el,
     name: 'settings',

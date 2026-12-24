@@ -19,6 +19,8 @@ export interface Config {
   correctSound: 'off' | 'chime' | 'bell';
   volume: number;
   colorMode: 'classic' | 'theme';
+  /** theme shades: 'new' = tuned to read (tokens.ts), 'old' = as they were before v1.3 */
+  themeLook: 'new' | 'old';
   fadeDelay: number; // ms before a hard-mode fill fades
   labelTime: number; // ms a peek label stays visible
   strictSuffix: boolean; // reading must include 市/町/村/県 suffix
@@ -79,6 +81,7 @@ export const DEFAULT_CONFIG: Config = {
   correctSound: 'chime',
   volume: 0.5,
   colorMode: 'classic',
+  themeLook: 'new',
   fadeDelay: 1600,
   labelTime: 1400,
   strictSuffix: false,

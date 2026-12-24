@@ -2,7 +2,7 @@
 import { h, esc, go, currentScreen } from './ui';
 import { icon } from './icons';
 import { config, setConfig } from './config';
-import { THEME_NAMES, THEMES, setTheme, previewTheme, clearPreview, randomTheme, FONTS, applyFont } from './theme';
+import { THEME_NAMES, THEMES, themeInk, setTheme, previewTheme, clearPreview, randomTheme, FONTS, applyFont } from './theme';
 import { CLICK_SOUNDS, ERROR_SOUNDS, playClick, playWrong, playCorrect, preloadSounds } from './sound';
 
 interface Cmd {
@@ -30,7 +30,7 @@ function themeList(): { title: string; items: Cmd[] } {
     items: names.map((n) => ({
       label: n.replace(/_/g, ' '),
       active: config.theme === n,
-      swatch: [THEMES[n][0], THEMES[n][1], THEMES[n][5]],
+      swatch: [THEMES[n][0], THEMES[n][1], themeInk(n)],
       hover: () => previewTheme(n),
       run: () => setTheme(n),
     })),

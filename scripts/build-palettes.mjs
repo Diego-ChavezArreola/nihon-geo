@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tokensOf, isDark, fit as fitLch, oklab as lab, lch, dist } from '../src/tokens.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const THEMES = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/data/themes.json'), 'utf8'));
@@ -59,44 +60,7 @@ const OFFICIAL = {
   vscode: { red: ['#f44747', '#d16969'], orange: ['#ce9178'], yellow: ['#dcdcaa', '#d7ba7d'], green: ['#6a9955', '#b5cea8'], cyan: ['#4ec9b0', '#9cdcfe'], blue: ['#569cd6', '#007acc'], purple: ['#c586c0'] },
 };
 
-// ---------------------------------------------------------------- OKLab / OKLCH
-const toLin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const toSrgb = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
-function rgb(hex) {
-  let h = hex.replace('#', '');
-  if (h.length === 3) h = [...h].map((x) => x + x).join('');
-  const n = parseInt(h.slice(0, 6), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-function labOfRgb([r, g, b]) {
-  [r, g, b] = [r, g, b].map((v) => toLin(v / 255));
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-}
-const lab = (hex) => labOfRgb(rgb(hex));
-const lch = (hex) => { const [L, a, b] = lab(hex); return [L, Math.hypot(a, b), ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360]; };
-/** sRGB of an OKLCH colour, or null outside the gamut. */
-function rgbOfLch(L, C, H) {
-  const a = C * Math.cos((H * Math.PI) / 180), b = C * Math.sin((H * Math.PI) / 180);
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const o = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
-  if (o.some((v) => v < -0.0005 || v > 1.0005)) return null;
-  return o.map((v) => Math.round(Math.max(0, Math.min(1, toSrgb(v))) * 255));
-}
-const hexOf = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
-/** The colour at (L, C, H) with its chroma pulled in until the screen can show it. */
-function fit(L, C, H) {
-  L = Math.max(0.2, Math.min(0.97, L));
-  let c = rgbOfLch(L, C, H);
-  while (!c && C > 0.005) c = rgbOfLch(L, (C -= 0.004), H);
-  return hexOf(c ?? rgbOfLch(L, 0, H));
-}
-const dist = (x, y) => { const p = lab(x), q = lab(y); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
-const mixHex = (x, y, t) => hexOf(rgb(x).map((v, i) => Math.round(v * t + rgb(y)[i] * (1 - t))));
+const fit = (L, C, H) => fitLch(Math.max(0.2, Math.min(0.97, L)), C, H);
 const hueGap = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 
 // ---------------------------------------------------------------- growing a palette
@@ -120,8 +84,8 @@ if (fs.existsSync(IMPORTED_PATH)) {
 
 /** Moves `hex` lighter or darker (same hue and chroma, as far as the screen allows) until it stands clear of the
  *  theme's land and sea, so a filled region never vanishes into the map. */
-function clear(hex, env, avoid = []) {
-  const ok = (h) => dist(h, env.land) >= 0.09 && dist(h, env.bg) >= 0.09 && avoid.every((a) => dist(h, a) >= 0.06);
+function clear(hex, env, avoid = [], gap = 0.12) {
+  const ok = (h) => dist(h, env.land) >= gap && dist(h, env.bg) >= gap && dist(h, env.border) >= gap && avoid.every((a) => dist(h, a) >= gap * 0.75);
   if (ok(hex)) return hex;
   const [L, C, H] = lch(hex);
   const dirs = env.dark ? [1, -1] : [-1, 1];
@@ -129,7 +93,7 @@ function clear(hex, env, avoid = []) {
     const c = fit(L + d * step, C, H);
     if (ok(c)) return c;
   }
-  return hex;
+  return gap > 0.06 ? clear(hex, env, avoid, gap - 0.02) : hex;
 }
 
 /** A second shade of `hex`: a step lighter or darker (whichever the theme has room for) and a touch warmer. */
@@ -142,8 +106,9 @@ function shade(hex, env) {
 }
 
 function grow(name) {
-  const [bg, main, caret, sub, subAlt, text, error, errorExtra] = THEMES[name];
-  const env = { bg, land: mixHex(sub, subAlt, 0.58), dark: lab(bg)[0] < 0.6 };
+  const [bg, main, caret, sub, , text, error, errorExtra] = THEMES[name];
+  const k = tokensOf(THEMES[name]);
+  const env = { bg, land: k.land, border: k.border, dark: isDark(THEMES[name]) && lab(bg)[0] < 0.75 };
   const pal = Object.fromEntries(SLOTS.map((s) => [s, []]));
   const from = Object.fromEntries(SLOTS.map((s) => [s, []])); // per colour: 'official' | 'theme' | 'grown'
   const put = (slot, hex, kind) => {
@@ -216,8 +181,7 @@ const out = process.argv[2];
 if (out) {
   const sw = (hex, kind) => `<i style="background:${hex}" class="${kind.replace('*', ' moved')}" title="${hex} ${kind}"></i>`;
   const rows = Object.keys(result).map((n) => {
-    const [bg, main, , sub, subAlt, text] = THEMES[n];
-    const land = mixHex(sub, subAlt, 0.58);
+    const { bg, text, land } = tokensOf(THEMES[n]);
     return `<div class="row" style="background:${bg};color:${text}"><b>${n.replace(/_/g, ' ')}${OFFICIAL[n] ? ' ★' : ''}</b><span class="land" style="background:${land}">${SLOTS.map((s) => sw(result[n][s][0], notes[n][s][0])).join('')}</span><span class="land" style="background:${land}">${SLOTS.map((s) => sw(result[n][s][1], notes[n][s][1] ?? 'grown')).join('')}</span><span class="own">${THEMES[n].map((h) => `<i style="background:${h}"></i>`).join('')}</span></div>`;
   }).join('\n');
   fs.writeFileSync(out, `<!doctype html><meta charset="utf-8"><title>Theme palettes</title><style>

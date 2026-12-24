@@ -16,6 +16,7 @@ import { toast } from './ui';
 import { GLRenderer, type GLGroup, type GLUnder } from './glmap';
 import { NO_LAYERS, SEA_ORDER, loadSea, loadRail, loadPeaks, type LayerSet, type SeaData, type RailData, type PeaksData, type Peak, type Station, type LayerItem } from './layers';
 import { lineColors } from './colorviews';
+import { hexOf, inkFor, inkOn } from './tokens';
 import { buildMesh, type Mesh } from './mesh';
 import type { MeshItem, WorkerIn, WorkerOut } from './meshworker';
 
@@ -504,23 +505,27 @@ function deltaE(x: RGB, y: RGB): number {
 const ease = (t: number) => (t >= 1 ? 1 : 1 - Math.pow(1 - t, 3));
 
 interface Palette {
-  bg: RGB; sub: RGB; text: RGB; main: RGB; err: RGB; land: RGB; hover: RGB; dim: RGB;
+  bg: RGB; sub: RGB; subRaw: RGB; text: RGB; main: RGB; err: RGB; land: RGB; border: RGB; outline: RGB; hover: RGB; dim: RGB;
   correct: RGB; wrong: RGB; strike: RGB; revealed: RGB;
+  /** settings → テーマの配色 → 前の色: names, labels, outlines and sea are toned as before v1.3 */
+  old: boolean;
 }
 function readPalette(): Palette {
   const cs = getComputedStyle(document.documentElement);
   const v = (n: string) => hex(cs.getPropertyValue(n) || '#888');
-  const bg = v('--bg-color'), sub = v('--sub-color'), subAlt = v('--sub-alt-color'), text = v('--text-color'), main = v('--main-color'), err = v('--error-color');
-  const classic = document.documentElement.dataset.colors !== 'theme';
-  const land = mix(sub, subAlt, 0.58);
+  // (on the map the theme's main colour stands clear of the land: --t-correct is that shade of it)
+  const main = v('--t-correct'), land = v('--land');
+  const set = document.documentElement.dataset.colors !== 'theme' ? 'c' : 't';
   return {
-    bg, sub, text, main, err, land,
-    hover: mix(sub, text, 0.7),
-    dim: mix(sub, subAlt, 0.22),
-    correct: classic ? hex('#47b36b') : main,
-    wrong: classic ? hex('#e0474f') : err,
-    strike: hex('#f2c037'),
+    bg: v('--bg-color'), sub: v('--sub-color'), subRaw: v('--sub-raw'), text: v('--text-color'), main, err: v('--error-color'), land,
+    border: v('--map-border'), outline: v('--map-outline'),
+    hover: v('--land-hover'),
+    dim: v('--land-dim'),
+    correct: v(`--${set}-correct`),
+    wrong: v(`--${set}-wrong`),
+    strike: v(`--${set}-strike`),
     revealed: mix(main, land, 0.5),
+    old: document.documentElement.dataset.look === 'old',
   };
 }
 
@@ -631,6 +636,8 @@ export class MapView {
   private spriteKey = '';
   /** typical side of one region of the scene (map units), for how firm the borders are drawn */
   private regionSide = 0;
+  /** the region each landmark stands on (its name is set against that region's colour) */
+  private pinHost = new Map<string, string | null>();
   /** glyphs already asked of the web font (canvas text does not load fonts by itself) */
   private fontAsked = new Set<string>();
   private fontNeed = new Map<string, string>();
@@ -1048,6 +1055,7 @@ export class MapView {
     this.buildQ.clear();
     this.regionDefs.clear();
     this.regionSide = 0;
+    this.pinHost.clear();
     this.pins.clear();
     this.clearLabels();
     this.hovered = null;
@@ -1203,17 +1211,20 @@ export class MapView {
     }
     return t ?? land;
   }
-  /** Border colour: the background colour once places are a good size on screen; while they are tiny (all 1,741
+  /** Border colour: the theme's border shade (its background, deepened until it shows on the land) once places are a good size on screen; while they are tiny (all 1,741
    *  municipalities at once) the lines blend halfway into the land, so the map reads as shapes, not a web of lines. */
-  private borderColor(): RGB {
+  private borderColor(): RGB { return mix(this.pal.border, this.restLand(), 0.3 + 0.7 * this.closeness()); }
+  /** Prefecture outlines over the towns: full strength close up, lighter while the whole country is in view. */
+  private outlineColor(): RGB { return this.pal.old ? this.pal.outline : mix(this.pal.outline, this.restLand(), 0.5 + 0.5 * this.closeness()); }
+  /** 0 while the scene's regions are tiny on screen … 1 once they are a good size. */
+  private closeness(): number {
     if (!this.regionSide) {
       const gs = geo();
       let a = 0;
       for (const def of this.regionDefs.values()) a += gs.mainArea(def);
       this.regionSide = Math.sqrt(a / Math.max(1, this.regionDefs.size)) || 1;
     }
-    const t = Math.max(0, Math.min(1, (this.regionSide * this.t.k - 10) / 34));
-    return mix(this.pal.bg, this.restLand(), 0.3 + 0.7 * t);
+    return Math.max(0, Math.min(1, (this.regionSide * this.t.k - 10) / 34));
   }
   /** Plain land: one step quieter while something is highlighted. */
   private restLand(): RGB { return this.highlights.size ? mix(this.pal.land, this.pal.dim, 0.5) : this.pal.land; }
@@ -1343,7 +1354,7 @@ export class MapView {
     for (const g of visible) if (g.ctxPath) { at(g.pref); ctx.stroke(g.ctxPath); }
     lw = 0.8 * px;
     for (const g of visible) if (g.regPath) { at(g.pref); ctx.stroke(g.regPath); }
-    ctx.strokeStyle = css(p.sub, 0.9);
+    ctx.strokeStyle = css(this.outlineColor());
     lw = 1.4 * px;
     for (const g of visible) for (const it of g.outlines) {
       const path = pathOf(it.def);
@@ -1398,7 +1409,7 @@ export class MapView {
       specials.push({ group: g, id, color: [c[0] / 255, c[1] / 255, c[2] / 255, 1] });
     }
     const f = (c: RGB, a = 1): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, a];
-    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(this.restLand()), border: f(this.borderColor()), outline: f(p.sub, 0.9) };
+    const colors = { context: f(this.brightContext ? p.land : p.dim), land: f(this.restLand()), border: f(this.borderColor()), outline: f(this.outlineColor()) };
     const view = { k, x, y, dpr: this.dpr, w: this.glCanvas.width, h: this.glCanvas.height };
     // the sea floor under the land (a GL group of its own, built once)
     let under: GLUnder | undefined;
@@ -1453,18 +1464,17 @@ export class MapView {
   }
   get layers(): LayerSet { return { ...this.layerSet }; }
 
-  /** Sea-floor tones from the theme: open ocean = the page; shelves lighter toward the land, trenches darker.
-   *  Where the theme's own steps would barely show (a sea and sub colour of nearly the same hue, a near-black
-   *  page), they are pushed until each band stands out: shelves toward the theme's lightest colour, trenches
-   *  toward its darkest (black on a dark theme, while that still shows). */
+  /** Sea-floor tones from the theme: open ocean = the page; shelves rise toward the land's tone, trenches go darker.
+   *  Where the theme's own grey would barely show (nearly the page's colour, a near-black page), the land's colour is
+   *  used until each band stands out. Never an accent: the sea stays quiet under the map. */
   private seaTones(): Record<string, RGB> {
     const p = this.pal;
     const lum = (c: RGB) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
     const dark = lum(p.bg) < 128;
-    const T = mix(p.sub, p.main, 0.93); // the theme's grey with a whisper of its colour: calm, never muddy
-    const own = [p.main, p.text, p.sub, p.err];
-    const lightest = own.reduce((a, c) => (lum(c) > lum(a) ? c : a));
-    const darkest = own.reduce((a, c) => (lum(c) < lum(a) ? c : a));
+    const grey = mix(p.subRaw, p.main, 0.93); // the theme's grey with a whisper of its colour: calm, never muddy
+    // the shelves rise toward the land: where that grey lies on the other side of the page's tone, the land's own colour
+    const T = p.old || lum(grey) > lum(p.bg) === lum(p.land) > lum(p.bg) ? grey : p.land;
+    const own = [p.main, p.text, p.sub, p.err].sort((a, b) => lum(a) - lum(b)); // (the old look's: darkest … lightest)
     /** The first colour that, mixed into the sea (share `t`, at least `t0`, at most 0.7), stands `want` away from it. */
     // a theme whose own steps show (past `weak`) keeps them; a faint one is lifted all the way to `want`
     const step = (cands: RGB[], t0: number, weak: number, want: number): [RGB, number] => {
@@ -1475,9 +1485,11 @@ export class MapView {
       }
       return [cands[0], t0];
     };
-    const [hi, ts] = step([T, lightest], 0.14, 0.045, 0.1);
-    const [lo, td] = step(dark ? [[0, 0, 0], darkest, p.err] : [p.sub, darkest, p.err], dark ? 0.38 : 0.13, 0.045, 0.15);
-    const s = ts / 0.14, toward = (c: RGB, t: number) => mix(c, p.bg, t);
+    const [hi, ts] = step([T, p.old ? own[3] : p.land], 0.14, 0.045, 0.1);
+    const [lo, td] = step(p.old ? [dark ? [0, 0, 0] : p.sub, own[0], p.err] : dark ? [[0, 0, 0], p.land] : [p.subRaw, p.text], dark ? 0.38 : 0.13, 0.045, 0.15);
+    const toward = (c: RGB, t: number) => mix(c, p.bg, t);
+    let s = ts / 0.14;
+    while (!p.old && s > 0.3 && deltaE(toward(hi, 0.14 * s), p.land) < 0.085) s *= 0.9; // the shelf never runs into the coast
     return {
       d0: toward(lo, td * 0.58),
       d1: toward(lo, td),
@@ -1579,8 +1591,13 @@ export class MapView {
     const placed: [number, number, number, number][] = []; // label boxes, so labels never overlap
     const free = (b: [number, number, number, number]) => !placed.some((q) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]);
     const font = (px: number, w = 500) => `${w} ${px}px ${this.nameFam}`;
-    /** "name  1234" — the name in `ink`, the number smaller and quieter, both on a soft halo */
-    const label = (name: string, num: string, sx: number, sy: number, ink: RGB, r: number, strong = false): boolean => {
+    /** "name  1234" — the name in `ink`, the number smaller and quieter, both on a soft halo of the land's
+     *  colour, and always readable on it */
+    const base = this.restLand(), onLand = [hexOf(base)];
+    const inks = new Map<string, RGB>();
+    const readable = (c: RGB): RGB => { if (p.old) return c; const h = hexOf(c); let o = inks.get(h); if (!o) inks.set(h, (o = hex(inkFor(h, onLand, 4.5)))); return o; };
+    const label = (name: string, num: string, sx: number, sy: number, tone: RGB, r: number, strong = false): boolean => {
+      const ink = readable(tone);
       const size = strong ? 12 : 10.5;
       ctx.font = font(size, strong ? 600 : 500);
       const wn = ctx.measureText(name).width;
@@ -1595,8 +1612,8 @@ export class MapView {
         placed.push(b);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3.2;
-        ctx.strokeStyle = css(p.bg, 0.8);
+        ctx.lineWidth = p.old ? 3.2 : 3.6;
+        ctx.strokeStyle = p.old ? css(p.bg, 0.8) : css(base, 0.85);
         ctx.font = font(size, strong ? 600 : 500);
         ctx.strokeText(name, x0, cy);
         ctx.fillStyle = css(ink);
@@ -1604,7 +1621,7 @@ export class MapView {
         if (num) {
           ctx.font = font(size - 2, 500);
           ctx.strokeText(num, x0 + wn + 3, cy + 0.5);
-          ctx.fillStyle = css(mix(p.sub, ink, 0.55));
+          ctx.fillStyle = css(readable(mix(p.sub, ink, 0.55)));
           ctx.fillText(num, x0 + wn + 3, cy + 0.5);
         }
         return true;
@@ -1887,7 +1904,7 @@ export class MapView {
     }
     // recap arrows: from where you clicked to where the place really is
     if (this.arrows.length) {
-      const YOU: RGB = [242, 192, 55]; // the colour your clicks are tinted with (yellow), so it reads on red land
+      const YOU = p.strike; // the colour your clicks are tinted with, so it reads on red land
       ctx.lineCap = 'round';
       for (const a of this.arrows) {
         const from = this.centerOf(a.from), to = this.centerOf(a.to);
@@ -2503,10 +2520,18 @@ export class MapView {
     return busy;
   }
 
+  /** A name's colour in the old look: the text eased toward its fill, or the page's colour where that shows better. */
+  private oldInk(fill: RGB, pin: boolean, pref: boolean): RGB {
+    const p = this.pal, ink = pin ? mix(p.main, p.land, 0.9) : mix(p.text, fill, pref ? 0.74 : 0.88);
+    if (contrast(ink, fill) >= 3) return ink;
+    if (pin) return mix(p.main, p.text, 0.5);
+    const alt = mix(p.bg, fill, 0.85);
+    return contrast(alt, fill) > contrast(ink, fill) ? alt : ink;
+  }
   /** The look of the names depends on the theme, font and pixel density: when any of them changes, re-render. */
   private checkSprites(): void {
     const fam = getComputedStyle(document.documentElement).getPropertyValue('--font-jp').trim() || 'sans-serif';
-    const key = [this.pal.text, this.pal.land, this.pal.main].join() + this.dpr + fam;
+    const key = [this.pal.text, this.pal.land, this.pal.main, this.pal.bg, this.pal.old].join() + this.dpr + fam;
     if (key === this.spriteKey) return;
     this.spriteKey = key;
     this.nameFam = fam;
@@ -2549,7 +2574,14 @@ export class MapView {
   private sprite(id: string, pin: boolean, make: boolean): NameSprite | undefined;
   private sprite(id: string, pin: boolean, make: boolean): NameSprite | undefined {
     const p = this.pal;
-    const fill = pin || !this.regionDefs.has(id) ? this.restLand() : this.baseOf(id, p.land);
+    let under: string | null = id;
+    if (pin && p.old) under = null;
+    else if (pin) {
+      under = this.pinHost.get(id) ?? null;
+      const at = this.pins.get(id);
+      if (at && !this.pinHost.has(id)) { const [x, y] = this.t.apply([at.px, at.py]); this.pinHost.set(id, (under = this.regionAt(x, y))); }
+    }
+    const fill = !under || !this.regionDefs.has(under) ? this.restLand() : this.baseOf(under, p.land);
     const key = id + css(fill);
     let s = this.sprites.get(key);
     if (s || !make) return s;
@@ -2575,13 +2607,13 @@ export class MapView {
       c.letterSpacing = spacing;
       c.strokeText(name, w / 2, ny);
     }
-    // the theme's text, eased toward the land; on a fill too light for it (a pale tint on a dark theme) the dark of
-    // the background instead, so a name always reads on its own colour
-    let ink = pin ? mix(p.main, p.land, 0.9) : mix(p.text, fill, pref ? 0.74 : 0.88);
-    const alt = mix(p.bg, fill, 0.85);
-    if (pin && contrast(ink, fill) < 3) ink = mix(p.main, p.text, 0.5); // a theme colour too pale on this land: deepen it toward the text
-    else if (!pin && contrast(ink, fill) < 3 && contrast(alt, fill) > contrast(ink, fill)) ink = alt;
-    if (kana) { c.font = kanaFont; c.letterSpacing = '0px'; c.fillStyle = css(mix(ink, fill, 0.66)); c.fillText(kana, w / 2, ky); }
+    // the theme's text, or on a fill it can't be read on the page's colour (else a deeper / lighter one), then eased
+    // toward the fill as far as it still reads; a landmark in the theme colour the same way
+    const on = hexOf(fill);
+    const full = hex(pin ? inkFor(hexOf(p.main), [on], 5.5) : inkOn(on, [hexOf(p.text), hexOf(p.bg)], 5));
+    const ease = (c: RGB, t: number, min: number) => { for (; t < 1; t += 0.06) if (contrast(mix(c, fill, t), fill) >= min) return mix(c, fill, t); return c; };
+    const ink = p.old ? this.oldInk(fill, pin, pref) : pin ? full : ease(full, pref ? 0.76 : 0.88, 4.5);
+    if (kana) { c.font = kanaFont; c.letterSpacing = '0px'; c.fillStyle = css(p.old ? mix(ink, fill, 0.66) : ease(full, 0.7, 3.6)); c.fillText(kana, w / 2, ky); }
     c.font = nameFont;
     c.letterSpacing = spacing;
     c.fillStyle = css(ink);

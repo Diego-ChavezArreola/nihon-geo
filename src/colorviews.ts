@@ -6,6 +6,8 @@ import { db, type Muni } from './data';
 import { dataChanged, type ColorView } from './config';
 import { statsNow } from './layers';
 import { addons } from './addons';
+import { mixHex, oklab } from './tokens';
+export { mixHex };
 
 export interface LegendEntry { key: string; label: string; sub?: string; color: string; ids: string[] }
 export interface ColorResult { tints: Map<string, string>; legend: LegendEntry[] }
@@ -149,7 +151,7 @@ export function colorsFor(view: ColorView, layer: 'pref' | 'muni' | 'lm', ids: s
     const tone = themeTones(3);
     entry('same', '同じ漢字の名前がほかにもある', tone([0, 0]));
     entry('read', '同じ読みの名前がある（漢字はちがう）', tone([1, 0]));
-    entry('only', 'ほかにない名前', mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.3));
+    entry('only', 'ほかにない名前', themeVar('--land-dim'));
     for (const id of ids) {
       const p = placeById(id);
       if (!p) continue;
@@ -194,7 +196,7 @@ export function classLabel(bounds: number[], i: number, min: number, unit = ''):
 /** Sequential: from just off the plain land to the theme's own colour — or, when that is too close to the land
  *  (a theme whose land and accent share a hue), whichever of its colours stands furthest from it. */
 export function seqColors(n: number): string[] {
-  const land = mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58);
+  const land = themeVar('--land');
   const L = oklab(land);
   const far = (h: string) => { const q = oklab(h); return Math.hypot(q[0] - L[0], q[1] - L[1], q[2] - L[2]); };
   const own = [themeVar('--main-color'), slotColor(mainSlot())].sort((a, b) => far(b) - far(a))[0];
@@ -232,7 +234,7 @@ export function popChange(id: string): number | null {
 }
 /** Diverging: decline in the theme's red (deeper = more), growth in its main colour's hue (blue when that is a red). */
 function changeColors(): string[] {
-  const land = mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58);
+  const land = themeVar('--land');
   const down = slotColor('red');
   const m = mainSlot();
   const up = slotColor(m === 'red' || m === 'orange' || m === 'pink' ? 'blue' : m);
@@ -244,26 +246,8 @@ function changeColors(): string[] {
 // ---------------------------------------------------------------- theme colours
 // Every theme has a full palette (theme.ts → --pal-red … --pal-pink, each with a second shade --pal-*-2): its
 // published one, or one grown from its own colours. The map uses those colours as they are — no muted wheel.
-type Lab = [number, number, number];
 const SLOTS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'] as const;
 type Slot = (typeof SLOTS)[number];
-const toLin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const rgbOf = (hex: string): [number, number, number] => {
-  let h = hex.trim().replace('#', '');
-  if (h.length === 3) h = h.split('').map((x) => x + x).join('');
-  const n = parseInt(h.slice(0, 6), 16) || 0;
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-};
-function oklab(hex: string): Lab {
-  const [r, g, b] = rgbOf(hex).map((v) => toLin(v / 255));
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-}
-const hexOf = (c: number[]) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
-/** `a` at weight t, `b` at 1 − t. */
-export const mixHex = (a: string, b: string, t: number) => { const x = rgbOf(a), y = rgbOf(b); return hexOf(x.map((v, i) => v * t + y[i] * (1 - t))); };
 export const themeVar = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888888';
 const slotColor = (s: Slot, shade: 0 | 1 = 0) => themeVar(`--pal-${s}${shade ? '-2' : ''}`);
 /** The palette hue the theme's main colour belongs to (its caret's or sub colour's when the main colour is grey). */
@@ -297,7 +281,7 @@ export function themePalette(n: number): string[] {
 /** `n` line colours (Shinkansen by operator): the palette's hues in the same order, each in whichever of its two
  *  shades stands further from the land, so a thin line still reads. */
 export function lineColors(n: number): string[] {
-  const land = oklab(mixHex(themeVar('--sub-color'), themeVar('--sub-alt-color'), 0.58));
+  const land = oklab(themeVar('--land'));
   const far = (h: string) => { const q = oklab(h); return Math.hypot(q[0] - land[0], q[1] - land[1], q[2] - land[2]); };
   return slotOrder().concat(slotOrder()).slice(0, n).map((s) => {
     const [a, b] = [slotColor(s), slotColor(s, 1)];

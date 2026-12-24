@@ -438,6 +438,7 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
     if (document.documentElement.dataset.theme === themeNow) return;
     themeNow = document.documentElement.dataset.theme;
     if (view !== 'none') applyColors();
+    void renderLayerLegend(); // its line and sea colours too
   });
   themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   legendEl.addEventListener('click', (e) => {
@@ -715,8 +716,8 @@ ${p[1].toLocaleString()} → ${p[0].toLocaleString()} 人（${ch >= 0 ? '+' : '�
       parts.push(`<div class="ly-sec">新幹線 <small>駅数</small></div><div class="ly-grid">${railD.lines.map((l) => item('line:' + l, l.replace('新幹線', ''), map.lineColor(l), nSt(l), 'bar')).join('')}</div>`);
     }
     if (L.rail) parts.push(`<div class="ly-sec">在来線・私鉄</div><div class="ly-grid">${item('jr', 'JR', 'var(--text-color)', '', 'thin')}${item('other', '私鉄・その他', 'var(--sub-color)', '', 'thin')}</div>`);
-    if (L.peaks && peaksD) parts.push(`<div class="ly-sec">山</div>${item('high', '都道府県の最高地点', 'var(--main-color)', peaksD.high.length, 'tri')}${item('peak', '主な山', 'color-mix(in srgb, var(--text-color) 65%, var(--sub-color))', peaksD.peaks.length, 'tri')}`);
-    if (L.volcanoes && peaksD) parts.push(`<div class="ly-sec">火山</div>${item('watch', '常時観測火山', 'var(--error-color)', peaksD.volcanoes.filter((v) => v.watch).length, 'cone')}${item('volc', 'その他の活火山', 'var(--error-color)', peaksD.volcanoes.filter((v) => !v.watch).length, 'cone hollow')}`);
+    if (L.peaks && peaksD) parts.push(`<div class="ly-sec">山</div>${item('high', '都道府県の最高地点', 'var(--t-correct)', peaksD.high.length, 'tri')}${item('peak', '主な山', 'color-mix(in srgb, var(--text-color) 65%, var(--sub-color))', peaksD.peaks.length, 'tri')}`);
+    if (L.volcanoes && peaksD) parts.push(`<div class="ly-sec">火山</div>${item('watch', '常時観測火山', 'var(--wrong)', peaksD.volcanoes.filter((v) => v.watch).length, 'cone')}${item('volc', 'その他の活火山', 'var(--wrong)', peaksD.volcanoes.filter((v) => !v.watch).length, 'cone hollow')}`);
     for (const k of xOn) for (const x of xs) parts.push(x.layerLegend?.(k) ?? '');
     lyLegend.classList.toggle('folded', legendFolded);
     lyLegend.innerHTML = `<button class="lg-title ly-fold" title="たたむ／ひらく">${icon('layers')}地図の表示${icon('chevron', 'ly-chev')}</button><div class="ly-body">${parts.join('')}

@@ -22,7 +22,8 @@ import './style.css';
 import { h, go, registerScreen, setMain, currentScreen } from './ui';
 import { icon } from './icons';
 import { config } from './config';
-import { applyTheme, applyFont } from './theme';
+import { applyTheme, applyFont, themeReady } from './theme';
+import { themeNotice } from './notice';
 import { loadCore } from './data';
 import { addons, loadAddons } from './addons';
 import { prewarmMaps } from './map';
@@ -123,13 +124,16 @@ document.addEventListener('click', (e) => {
 window.addEventListener('pointerdown', () => preloadSounds(), { once: true });
 window.addEventListener('keydown', () => preloadSounds(), { once: true });
 
+const looks = themeReady();
 loadCore((f) => (fill.style.width = `${Math.round(f * 100)}%`))
   .then(loadAddons)
+  .then(() => looks)
   .then(() => {
     shell();
     loader.classList.add('done');
     window.setTimeout(() => loader.remove(), 400);
     void go('home');
+    themeNotice();
     for (const a of addons) a.start?.();
     void initMemos();
     initBackup();

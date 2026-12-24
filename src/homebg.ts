@@ -44,7 +44,7 @@ export function homeBackground(host: HTMLElement): { destroy(): void } {
   const readColors = () => {
     const cs = getComputedStyle(document.documentElement);
     const v = (n: string) => hex(cs.getPropertyValue(n) || '#888');
-    col = { dot: v('--sub-color'), main: v('--main-color') };
+    col = { dot: v('--land'), main: v('--main-color') };
     kick();
   };
   const mo = new MutationObserver(readColors);
