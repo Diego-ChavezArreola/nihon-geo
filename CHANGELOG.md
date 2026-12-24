@@ -2,6 +2,12 @@
 
 Every version that reached main (the live site). Newest first.
 
+## v1.3.0 — 2026-12-24
+
+- All 217 themes retuned for readable text, borders and maps; the old colours are a switch away
+- Faster first load: font files are no longer packed into the CSS (about 40% smaller)
+- Add-on hooks for dev-only extras; memos stay folded outside 学習
+
 ## v1.2.0 — 2026-12-05
 
 - Releases: npm run release bumps, tags, writes the changelog and fast-forwards main
