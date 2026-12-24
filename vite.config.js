@@ -71,5 +71,7 @@ function mapMaking(env) {
 
 export default defineConfig(({ mode }) => ({
   base: './', // relative asset paths: works at the site root and under GitHub Pages' /<repo>/
+  // font files stay files: inlined, all their small subsets would sit in the CSS every visitor waits for
+  build: { assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined) },
   plugins: [mapMaking(loadEnv(mode, process.cwd(), ''))],
 }));
