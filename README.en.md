@@ -9,6 +9,7 @@ A Japanese geography memory game with a monkeytype-style UI. The whole interface
 ```
 npm install
 npm run dev        # http://localhost:5173
+npm test           # unit tests: kana input, colour maths (Node 22.18+)
 ```
 
 ## Modes

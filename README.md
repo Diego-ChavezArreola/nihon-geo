@@ -9,6 +9,7 @@ monkeytype 風の画面で、都道府県・市区町村・ランドマークの
 ```
 npm install
 npm run dev        # http://localhost:5173
+npm test           # 単体テスト：かな入力・配色の計算（Node 22.18 以上）
 ```
 
 ## 遊び方
