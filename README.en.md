@@ -60,7 +60,7 @@ Each quiz has four modes (旗 is available for 県 and 市区町村 only):
 
 When a municipality name appears more than once in the pool, the prefecture is shown with it (e.g. 府中市（東京都）). If the same name appears twice inside one prefecture (北海道の泊村 ×2), the 郡 and a distinguishing fact are shown instead.
 
-Keys: `esc` command line (themes, sounds, fonts…), `tab` restart, `shift+enter` skip, `enter` submit or next, `1`–`4` pick a mode on the home screen, `/` search in free roam.
+Keys: `esc` command line (themes, sounds, fonts…), `tab` restart (in a quiz and on the result screen; elsewhere it moves between the buttons and `enter` presses them), `shift+enter` skip, `enter` submit or next, `1`–`4` pick a mode on the home screen, `/` search in free roam.
 
 ## Accounts and leaderboards
 

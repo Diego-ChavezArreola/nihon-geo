@@ -20,6 +20,7 @@ import '@fontsource/dotgothic16/400.css';
 import './style.css';
 
 import { h, go, registerScreen, setMain, currentScreen } from './ui';
+import { tabRestarts, pressesFocused } from './focus';
 import { icon } from './icons';
 import { config } from './config';
 import { applyTheme, applyFont, themeReady } from './theme';
@@ -103,9 +104,10 @@ document.addEventListener('keydown', (e) => {
   const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
   const scr = currentScreen();
   if (typing && scr?.name !== 'explore' && scr?.name !== 'settings') return;
+  if (pressesFocused(e.key, document.activeElement?.tagName, scr?.name)) return; // the browser clicks it
   const handled = scr?.onKey?.(e);
   if (handled === true && !typing) e.preventDefault();
-  else if (e.key === 'Tab' && !typing) e.preventDefault();
+  else if (e.key === 'Tab' && !typing && tabRestarts(scr?.name)) e.preventDefault();
 });
 
 // any [data-say] button plays a pronunciation

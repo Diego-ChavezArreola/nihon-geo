@@ -1,4 +1,5 @@
 import { h, go, type Screen, fmtTime } from '../ui';
+import { keepFocus } from '../focus';
 import { icon } from '../icons';
 import { config, setConfig, getBests, type Category } from '../config';
 import { db } from '../data';
@@ -95,11 +96,14 @@ export function homeScreen(): Screen {
   const pb = el.querySelector('.pb') as HTMLElement;
 
   const group = (key: string, opts: [string, string][], active: string) =>
-    `<div class="cb-group">${opts.map(([v, l]) => `<button class="cb-btn ${v === active ? 'active' : ''}" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
+    `<div class="cb-group">${opts.map(([v, l]) => `<button class="cb-btn ${v === active ? 'active' : ''}" aria-pressed="${v === active}" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
 
   const render = () => {
     const c = config.category;
-    el.querySelectorAll('.cat[data-cat]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cat === c));
+    el.querySelectorAll<HTMLElement>('.cat[data-cat]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.cat === c);
+      b.setAttribute('aria-pressed', String(b.dataset.cat === c));
+    });
     const mode = playMode(c, config.mode);
     const cur = currentSettings();
     const pool = poolSize(cur);
@@ -127,7 +131,7 @@ export function homeScreen(): Screen {
       html += '<div class="cb-sep"></div>';
       html += `<div class="cb-group"><button class="cb-btn active pick" data-pick="landmark">${icon('filter')}${prefSummary(config.landmarkPrefs, '全国')}</button></div>`;
     }
-    bar.innerHTML = html;
+    keepFocus(bar, () => { bar.innerHTML = html; });
     const m = mode === 'click'
       ? '名前が出たら、地図上の場所をクリック。'
       : mode === 'flag'

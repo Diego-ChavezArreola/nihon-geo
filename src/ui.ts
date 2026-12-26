@@ -51,7 +51,12 @@ export async function go(name: string, arg?: unknown): Promise<void> {
   main.append(s.el);
   void s.el.offsetWidth;
   window.setTimeout(() => s.el.classList.remove('entering'), 20);
-  document.querySelectorAll('#nav [data-go]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.go === name));
+  document.querySelectorAll<HTMLElement>('#nav [data-go]').forEach((b) => {
+    const here = b.dataset.go === name;
+    b.classList.toggle('active', here);
+    if (here) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   busy = false;
 }
 
@@ -59,7 +64,7 @@ let toastTimer = 0;
 export function toast(html: string, ms = 2200): void {
   let el = document.getElementById('toast');
   if (!el) {
-    el = h('<div id="toast"></div>');
+    el = h('<div id="toast" role="status"></div>');
     document.body.append(el);
   }
   el.innerHTML = html;

@@ -19,7 +19,7 @@ export function aboutScreen(): Screen {
       <div><h4>${icon('keyboard')}ショートカット</h4>
         <ul>
           <li><kbd>esc</kbd> コマンドライン（テーマ・音・フォント変更など）</li>
-          <li><kbd>tab</kbd> リスタート</li>
+          <li><kbd>tab</kbd> リスタート（テスト中と結果画面）。ほかの画面では次のボタンへ移動</li>
           <li><kbd>shift</kbd>+<kbd>enter</kbd> スキップ</li>
           <li><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> ズーム（クリックモード）</li>
           <li><kbd>1</kbd>〜<kbd>4</kbd> ホームでモード選択</li>

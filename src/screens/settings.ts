@@ -1,4 +1,5 @@
 import { h, type Screen, esc, toast, confirmDanger } from '../ui';
+import { keepFocus } from '../focus';
 import { icon } from '../icons';
 import { config, setConfig, resetConfig, clearBests, type Config } from '../config';
 import { THEME_NAMES, THEMES, themeInk, setTheme, setThemeLook, previewTheme, clearPreview, FONTS, applyFont } from '../theme';
@@ -23,7 +24,7 @@ function curPreview(v: CursorStyle): string {
 /** `arg.row`: open at that setting and point it out. */
 export function settingsScreen(arg?: unknown): Screen {
   const el = h(`<section class="settings">
-    <div class="set-nav"><a data-sec="sound">音</a><a data-sec="look">見た目</a><a data-sec="cursor">カーソル</a><a data-sec="game">ゲーム</a><a data-sec="map">地図</a><a data-sec="data">データ</a><a data-sec="danger" class="danger">危険ゾーン</a></div>
+    <div class="set-nav"><a href="#sec-sound" data-sec="sound">音</a><a href="#sec-look" data-sec="look">見た目</a><a href="#sec-cursor" data-sec="cursor">カーソル</a><a href="#sec-game" data-sec="game">ゲーム</a><a href="#sec-map" data-sec="map">地図</a><a href="#sec-data" data-sec="data">データ</a><a href="#sec-danger" data-sec="danger" class="danger">危険ゾーン</a></div>
     <div class="set-body"></div>
   </section>`);
   const body = el.querySelector('.set-body') as HTMLElement;
@@ -31,7 +32,7 @@ export function settingsScreen(arg?: unknown): Screen {
   const row = (key: string, title: string, desc: string, opts: Opt[], value: string, cls = '') => `
     <div class="set-row ${cls}" data-key="${key}">
       <div class="set-text"><h4>${title}</h4><p>${desc}</p></div>
-      <div class="set-opts">${opts.map(([v, l]) => `<button class="opt ${v === value ? 'active' : ''}" data-v="${esc(v)}">${l}</button>`).join('')}</div>
+      <div class="set-opts">${opts.map(([v, l]) => `<button class="opt ${v === value ? 'active' : ''}" aria-pressed="${v === value}" data-v="${esc(v)}">${l}</button>`).join('')}</div>
     </div>`;
 
   /** Redraw everything; the page stays exactly where it was (the clicked row doesn't move under the mouse). */
@@ -40,7 +41,7 @@ export function settingsScreen(arg?: unknown): Screen {
     const key = (anchor?.closest('.set-row') as HTMLElement | null)?.dataset.key;
     const before = anchor?.getBoundingClientRect().top ?? 0;
     const gridTop = body.querySelector('.theme-grid')?.scrollTop ?? 0; // the theme list scrolls on its own
-    paint();
+    keepFocus(body, paint);
     body.scrollTop = top;
     const grid = body.querySelector('.theme-grid');
     if (grid) grid.scrollTop = gridTop;
@@ -72,14 +73,14 @@ export function settingsScreen(arg?: unknown): Screen {
         <input class="theme-search" placeholder="テーマを検索…" value="${esc(themeFilter)}">
         <div class="theme-grid">${THEME_NAMES.filter((n) => n.includes(themeFilter.toLowerCase().replace(/ /g, '_'))).map((n) => {
           const t = THEMES[n];
-          return `<button class="theme-btn ${n === config.theme ? 'active' : ''}" data-theme="${n}" style="background:${t[0]};color:${themeInk(n)}"><span>${n.replace(/_/g, ' ')}</span><i style="background:${t[1]}"></i><i style="background:${t[3]}"></i></button>`;
+          return `<button class="theme-btn ${n === config.theme ? 'active' : ''}" aria-pressed="${n === config.theme}" data-theme="${n}" style="background:${t[0]};color:${themeInk(n)}"><span>${n.replace(/_/g, ' ')}</span><i style="background:${t[1]}"></i><i style="background:${t[3]}"></i></button>`;
         }).join('')}</div></div>
       ${row('font', 'フォント', '日本語フォント。英数字は Lexend Deca。', FONTS.map((f) => [f, `<span style="font-family:'${f}'">${f}</span>`] as Opt), config.font, 'wrap')}
       ${row('colorMode', '正誤の色', 'クラシック＝正解は緑・不正解は赤。テーマ＝テーマのメイン色とエラー色。', [['classic', 'クラシック'], ['theme', 'テーマ']], config.colorMode)}
 
       <h3 id="sec-cursor">${icon('pointer')}カーソル</h3>
       <div class="set-row wide" data-key="cursorStyle"><div class="set-text"><h4>カーソルの形</h4><p>地図の上のマウスポインター。十字やドットにすると、小さな市町村もねらいやすい。「画像」は自分の画像（下でアップロード）。</p></div>
-        <div class="cursor-grid">${CURSORS.map(([v, l]) => `<button class="opt cur-opt ${v === config.cursorStyle ? 'active' : ''}" data-v="${v}"><span class="cur-prev">${curPreview(v)}</span>${l}</button>`).join('')}</div></div>
+        <div class="cursor-grid">${CURSORS.map(([v, l]) => `<button class="opt cur-opt ${v === config.cursorStyle ? 'active' : ''}" aria-pressed="${v === config.cursorStyle}" data-v="${v}"><span class="cur-prev">${curPreview(v)}</span>${l}</button>`).join('')}</div></div>
       ${row('cursorColor', 'カーソルの色', 'テーマのメイン色・文字色、または好きな色。', [['main', 'メイン色'], ['text', '文字色']], config.cursorColor.startsWith('#') ? '' : config.cursorColor)}
       <div class="set-row"><div class="set-text"><h4>好きな色</h4><p>色を選ぶとカーソルがその色になる。</p></div><div class="set-opts"><input type="color" class="cur-color" value="${config.cursorColor.startsWith('#') ? config.cursorColor : cursorColor()}"></div></div>
       <div class="set-row" data-key="cursorSize"><div class="set-text"><h4>カーソルの大きさ</h4><p>描いたカーソルの大きさ（px）。</p></div>
@@ -255,9 +256,13 @@ export function settingsScreen(arg?: unknown): Screen {
     }
   });
   bindBackup(body);
-  el.querySelector('.set-nav')!.addEventListener('click', (e) => {
+  el.querySelector<HTMLElement>('.set-nav')!.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest('[data-sec]') as HTMLElement | null;
-    if (a) body.querySelector(`#sec-${a.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!a) return;
+    e.preventDefault();
+    const head = body.querySelector<HTMLElement>(`#sec-${a.dataset.sec}`);
+    head?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (head && e.detail === 0) { head.tabIndex = -1; head.focus({ preventScroll: true }); } // from the keyboard: tab goes on from here
   });
 
   render();
