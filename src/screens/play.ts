@@ -83,12 +83,12 @@ export function playScreen(arg: unknown): Screen {
       <div class="prompt">
         <div class="q-label">${pm ? pm.question : flagMode ? 'この旗はどこ？' : yomi ? 'なんと読む？' : reading ? '地図で選んで、読み方を入力' : 'ここはどこ？'}</div>
         ${flagMode ? `<div class="q-flag"><img alt="${pm ? pm.short : '旗'}" referrerpolicy="no-referrer"></div>` : ''}
-        <div class="q-name"></div>
+        <div class="q-name" aria-live="polite"></div>
         <div class="q-hint"></div>
         <div class="q-facts"></div>
         ${reading ? '<div class="kana-input"><span class="ki-text"></span><span class="ki-caret"></span><span class="ki-ph">yomikata…</span></div><div class="q-sel"></div>' : ''}
       </div>
-      <div class="feedback"></div>
+      <div class="feedback" role="status"></div>
     </div>
     <div class="map-controls">
       <button class="icon-btn zin" title="ズームイン">${icon('plus')}</button>
@@ -218,7 +218,7 @@ export function playScreen(arg: unknown): Screen {
   function feedback(a: Answer): void {
     const it = a.item;
     const showKana = reading || config.showReadingOnAnswer;
-    let html = `<span class="fb-mark">${a.ok ? icon('check') : icon('x')}</span>`;
+    let html = `<span class="fb-mark">${a.ok ? icon('check') : icon('x')}<span class="sr-only">${a.ok ? '正解' : '不正解'}</span></span>`;
     if (flagMode && it.flag) html += `<img class="fb-flag" src="${it.flag}" alt="" referrerpolicy="no-referrer">`;
     html += `<b>${esc(it.name)}</b>${showKana ? `<span class="fb-kana">${esc(it.kana)}</span>` : ''}`;
     html += `<button class="fb-btn fb-say" data-say="${esc(audioKey(it.id))}" data-kana="${esc(it.kana)}" title="発音を聞く">${icon('volume')}</button>`;

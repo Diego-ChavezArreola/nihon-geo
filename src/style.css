@@ -255,6 +255,7 @@ html[data-cursor="custom"][data-cursor-scope="all"] :is(a, button, label, [role=
 .q-sel .dim { display: inline-flex; gap: 0.35rem; align-items: center; }
 .feedback { position: absolute; top: 100%; left: -0.9rem; margin-top: 0.35rem; opacity: 0; transform: translateY(-4px); transition: opacity 0.2s, transform 0.2s; pointer-events: none; }
 .feedback.show { opacity: 1; transform: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .feedback.show .fb-show { pointer-events: auto; }
 .fb {
   display: inline-flex; flex-wrap: wrap; justify-content: flex-start; gap: 0.25rem 0.6rem; align-items: center; font-size: 0.92rem;
