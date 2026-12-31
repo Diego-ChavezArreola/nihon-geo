@@ -94,7 +94,8 @@ function play(src: string, kana: string): void {
   const a = new Audio(src);
   a.volume = Math.min(1, config.voiceVolume);
   current = a;
-  a.play().catch(() => tts(kana));
+  // stopping a clip that is still loading also rejects play(); only a clip that is still wanted falls back
+  a.play().catch(() => { if (current === a) tts(kana); });
 }
 
 /** Synthesized voice when there is no recording: the bundled high-quality TTS clip (accent from a dictionary
