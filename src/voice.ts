@@ -35,7 +35,7 @@ export function stopVoice(): void {
 }
 
 function tts(kana: string): boolean {
-  if (!config.ttsFallback || !('speechSynthesis' in window) || !kana) return false;
+  if (!config.ttsFallback || !config.browserVoice || !('speechSynthesis' in window) || !kana) return false;
   if (voice === undefined) voice = pickVoice();
   const u = new SpeechSynthesisUtterance(kana);
   u.lang = 'ja-JP';
