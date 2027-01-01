@@ -2,6 +2,10 @@
 
 Every version that reached main (the live site). Newest first.
 
+## v1.4.2 — 2027-01-01
+
+- Load the restricted Firebase web key from the deployment configuration
+
 ## v1.4.1 — 2027-01-01
 
 - Bundle all 2,096 pronunciations, balance their volume and make browser speech opt-in
