@@ -61,8 +61,8 @@ export function settingsScreen(arg?: unknown): Screen {
         <p class="warn">⚠ 録音のない地名を初めて再生するたびにサーバーへ 1〜2 回問い合わせる（結果はこのブラウザに保存されるので、同じ場所では二度と呼ばない）。発音の自動再生がオンだと、新しい地名に答えるたびに呼ばれる。回数制限や料金のあるサービスにつなぐ場合は使いすぎに注意。ブラウザから読めない（CORS 非対応の）サーバーは使えない。</p></div>
         <div class="set-opts col"><input class="src-url" type="text" spellcheck="false" placeholder="空欄 = 使わない" value="${esc(config.audioSource)}">
           <div class="src-btns"><button class="opt src-test">テスト（東京都）</button><button class="opt src-clear">保存した結果を消す</button><span class="src-msg dim"></span></div></div></div>
-      ${row('ttsFallback', '録音がない地名', '録音が見つからない地名は、高品質の合成音声で読み上げる（アクセントは NHK・大辞泉などの辞書に載っている地名だけ辞書どおり。載っていない地名は推測せず、合成音声の標準のまま）。合成音声のファイルもない地名はブラウザの音声合成で読む。', [['1', '読み上げる'], ['0', '鳴らさない']], config.ttsFallback ? '1' : '0')}
-      ${row('browserVoice', 'ブラウザの音声', '合成音声のファイルがない地名（ランドマークの多くなど）を、ブラウザや OS に入っている日本語の声で読む。その声で雑音や大きな音が出る場合はオフに。', [['1', 'オン'], ['0', 'オフ']], config.browserVoice ? '1' : '0')}
+      ${row('ttsFallback', '録音がない地名', '録音がない場合は、あらかじめ用意した合成音声を再生する。アクセントは辞書で確認できた場合のみ指定。', [['1', '読み上げる'], ['0', '鳴らさない']], config.ttsFallback ? '1' : '0')}
+      ${row('browserVoiceOptIn', 'ブラウザの音声', '「読み上げる」を選んでいて音声ファイルを再生できないときだけ、ブラウザの日本語音声を使う。端末により音量や声が異なるため、初期設定はオフ。', [['1', 'オン'], ['0', 'オフ']], config.browserVoiceOptIn ? '1' : '0')}
       <div class="set-row" data-key="voiceVolume"><div class="set-text"><h4>発音の音量</h4><p>地名の発音の音量（効果音とは別）。</p></div>
         <div class="set-opts"><input type="range" class="vvol" min="0" max="1" step="0.05" value="${config.voiceVolume}"><span class="vvol-val">${Math.round(config.voiceVolume * 100)}%</span></div></div>
       <div class="set-row" data-key="volume"><div class="set-text"><h4>音量</h4><p>すべての効果音の音量。</p></div>
@@ -169,7 +169,7 @@ export function settingsScreen(arg?: unknown): Screen {
       case 'smoothZoom': setConfig('smoothZoom', v === '1'); break;
       case 'autoSpeak': setConfig('autoSpeak', v === '1'); break;
       case 'ttsFallback': setConfig('ttsFallback', v === '1'); break;
-      case 'browserVoice': setConfig('browserVoice', v === '1'); break;
+      case 'browserVoiceOptIn': setConfig('browserVoiceOptIn', v === '1'); break;
       case 'cursorStyle':
         if (v === 'image' && !config.cursorImage) { toast('先に下の「画像を選ぶ」で画像をアップロードしてください'); return; }
         setConfig('cursorStyle', v as CursorStyle); applyCursor(); break;

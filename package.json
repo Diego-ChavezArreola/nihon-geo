@@ -14,6 +14,7 @@
     "data:themes": "node scripts/import-themes.mjs",
     "data:palettes": "node scripts/build-palettes.mjs",
     "check:themes": "node scripts/audit-themes.mjs",
+    "check:audio": "node scripts/check-audio.mjs",
     "data:landmarks": "node scripts/fetch-landmarks.mjs",
     "data:landmarks:build": "node scripts/build-landmarks.mjs",
     "data:wiki": "node scripts/fetch-muni-wiki.mjs",
@@ -36,6 +37,7 @@
     "@types/topojson-specification": "^1.0.5",
     "d3-contour": "^4.0.3",
     "mapshaper": "^0.8.14",
+    "mpg123-decoder": "^1.0.3",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
     "xlsx": "^0.18.5"

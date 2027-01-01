@@ -34,6 +34,8 @@ const lastTag = sh('git describe --tags --abbrev=0 --match "v*"');
 const subjects = sh(`git log --no-merges --format=%s ${lastTag}..HEAD`).split('\n').filter((s) => s && !/^Release v\d/.test(s));
 if (!subjects.length) die(`nothing new since ${lastTag}`);
 
+run('npm test');
+run('npm run check:audio');
 console.log('release: building…');
 run('npm run build');
 

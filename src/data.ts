@@ -36,6 +36,7 @@ export const db = {
   audio: {} as Record<string, string>,
   /** text-to-speech clips for every place (public), accent from a dictionary where one lists the place */
   tts: {} as Record<string, string>,
+  ttsGain: {} as Record<string, number>,
   /** official websites (Wikidata P856) */
   sites: {} as Record<string, string>,
   /** スーツ旅行 videos per prefecture */
@@ -85,10 +86,12 @@ export async function loadCore(progress: (f: number) => void): Promise<void> {
   let others = 0;
   const tick = () => progress(Math.min(1, (baseLoaded / BASE_SIZE) * 0.8 + others * 0.05));
   const flagsP = fetchJson<Record<string, string>>('data/flags.json').catch(() => ({}));
-  const [meta, base, landmarks] = await Promise.all([
+  const [meta, base, landmarks, tts, ttsGain] = await Promise.all([
     fetchJson<Meta>('data/meta.json').then((m) => { others++; tick(); return m; }),
     fetchJson<Topo>('data/base.json', (l) => { baseLoaded = l; tick(); }),
     fetchJson<Landmark[]>('data/landmarks.json').then((m) => { others++; tick(); return m; }),
+    fetchJson<Record<string, string>>('data/tts.json').catch(() => ({})),
+    fetchJson<Record<string, number>>('data/tts-gain.json').catch(() => ({})),
   ]);
   db.prefs = meta.prefectures;
   db.prefByCode = new Map(meta.prefectures.map((p) => [p.code, p]));
@@ -98,10 +101,11 @@ export async function loadCore(progress: (f: number) => void): Promise<void> {
   db.muniByCode = new Map([...meta.municipalities, ...db.designated].map((m) => [m.code, m]));
   db.landmarks = landmarks;
   db.base = base;
+  db.tts = tts;
+  db.ttsGain = ttsGain;
   db.flags = await flagsP;
   progress(1);
   fetchJson<Record<string, string>>('data/audio.json').then((a) => { db.audio = a; }).catch(() => {});
-  fetchJson<Record<string, string>>('data/tts.json').then((a) => { db.tts = a; }).catch(() => {});
   fetchJson<Record<string, string>>('data/sites.json').then((a) => { db.sites = a; }).catch(() => {});
   fetchJson<typeof db.videos>('data/videos.json').then((a) => { db.videos = a; }).catch(() => {});
   db.mediaReady = fetchJson<Record<string, WikiImg[]>>('data/media.json').then((m) => { db.media = m; }).catch(() => {});

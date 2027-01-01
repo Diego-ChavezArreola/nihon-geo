@@ -28,7 +28,7 @@ export interface Config {
   showReadingOnAnswer: boolean;
   autoSpeak: boolean; // play the pronunciation after each answer / when opening a place
   ttsFallback: boolean; // speak the reading with TTS when there is no recording
-  browserVoice: boolean; // let the browser's own voice read places that have no clip
+  browserVoiceOptIn: boolean; // v1.4.0 saved browserVoice=true even without an explicit choice
   voiceVolume: number;
   /** your own pronunciation server (Yomitan audio-source format: {term} / {reading}); '' = off */
   audioSource: string;
@@ -90,7 +90,7 @@ export const DEFAULT_CONFIG: Config = {
   showReadingOnAnswer: true,
   autoSpeak: true,
   ttsFallback: true,
-  browserVoice: true,
+  browserVoiceOptIn: false,
   voiceVolume: 0.9,
   audioSource: '',
   smoothZoom: true,
@@ -128,6 +128,7 @@ const listeners: Listener[] = [];
 function load(): Config {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || '{}');
+    delete raw.browserVoice;
     return { ...DEFAULT_CONFIG, ...raw, count: { ...DEFAULT_CONFIG.count, ...(raw.count || {}) }, mapLayers: { ...DEFAULT_CONFIG.mapLayers, ...(raw.mapLayers || {}) } };
   } catch {
     return { ...DEFAULT_CONFIG };

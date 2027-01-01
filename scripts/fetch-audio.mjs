@@ -10,8 +10,8 @@
 //   node scripts/fetch-audio.mjs apply <work>              write public/audio/* + public/data/audio.json
 //
 // Text-to-speech for the public site (the recordings above are copyrighted and stay on this machine):
-//   node scripts/fetch-audio.mjs pitch <work> [--all]      pitch accents from dictionaries → <work>/pitch.json
-//   node scripts/fetch-audio.mjs tts <work>                one TTS clip per place → public/tts/* + public/data/tts.json
+//   node scripts/fetch-audio.mjs pitch <work> [--all|--missing]  dictionary accents → <work>/pitch.json
+//   node scripts/fetch-audio.mjs tts <work> [--missing] [--dry]  public/tts/* + public/data/tts.json
 // The accent comes only from a dictionary entry for the place's full name and reading (NHK16 → Daijisen →
 // Shinmeikai → the TTS server's own pitch DB). Labels already in <work>/candidates.json are used first; the list
 // API is asked for prefectures, designated cities and landmarks (every place with --all; answers are cached in
@@ -20,7 +20,8 @@
 // only calls the server for places that have no clip yet or whose accent changed.
 //
 // env: AUDIO_LOCAL_URL  (default http://127.0.0.1:5050/)
-//      AUDIO_BACKUP_URL (list endpoint, e.g. https://…/audio/list) and AUDIO_BACKUP_KEY – never stored in files
+//      AUDIO_BACKUP_URL (list endpoint, e.g. https://…/audio/list) and AUDIO_BACKUP_KEY
+//      For pitch/tts on the default endpoint the key can also come from the ignored .env.local.
 //
 // Which clip wins, per place (first one that passes the screening):
 //   1. local, full name, reading-verified: NHK16 → JapanesePod101 → Shinmeikai (NHK/SMK readings are checked here)
@@ -37,6 +38,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [cmd, work, ...flags] = process.argv.slice(2);
@@ -46,7 +48,10 @@ if (!cmd || !work) {
 }
 const LOCAL = process.env.AUDIO_LOCAL_URL || 'http://127.0.0.1:5050/';
 const BACKUP = process.env.AUDIO_BACKUP_URL || '';
-const BACKUP_KEY = process.env.AUDIO_BACKUP_KEY || '';
+const TTS_LIST = BACKUP || 'https://yomitan-audio.animecards.site/audio/list';
+const envFile = path.join(ROOT, '.env.local');
+const BACKUP_KEY = process.env.AUDIO_BACKUP_KEY || (['pitch', 'tts'].includes(cmd) && !BACKUP && fs.existsSync(envFile)
+  ? parseEnv(fs.readFileSync(envFile, 'utf8')).AUDIO_BACKUP_KEY : '') || '';
 const STAGE = path.join(work ?? '.', 'stage');
 const CANDS = path.join(work ?? '.', 'candidates.json');
 const METRICS = path.join(work ?? '.', 'metrics.json');
@@ -100,7 +105,7 @@ const RANK = { nhk: 0, jpod: 1, smk: 2, daijisen: 1, other: 3, forvo: 10 };
 async function getJson(url, tries = 4) {
   for (let i = 0; ; i++) {
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: url.searchParams.has('apiKey') ? 'error' : 'follow' });
       if (r.status === 429 && i < tries) { await sleep(3000 * (i + 1)); continue; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return await r.json();
@@ -413,22 +418,27 @@ function accentOf(label, reading) {
 }
 const bestAccent = (labels, reading) => labels.map((l) => accentOf(l, reading)).filter(Boolean).sort((a, b) => PITCH_RANK[a.src] - PITCH_RANK[b.src])[0] ?? null;
 
+const ttsDir = path.join(ROOT, 'public/tts');
+const indexFile = path.join(ROOT, 'public/data/tts.json');
+const missing = (index, key) => !index[key] || !fs.existsSync(path.join(ttsDir, index[key]));
+
 async function pitch() {
-  const list = entries();
+  const onlyMissing = flags.includes('--missing');
+  const index = readJson(indexFile, {});
+  const list = entries().filter(e => !onlyMissing || missing(index, e.key));
   const cands = readJson(CANDS, {});
   const LISTS = path.join(work, 'lists.json');
   const lists = readJson(LISTS, {}); // key → audio-source labels from the list API (names only: no URLs, no key)
-  const all = flags.includes('--all');
+  const all = onlyMissing || flags.includes('--all');
   const meta = readJson(path.join(ROOT, 'public/data/meta.json'));
   const designated = new Set(meta.designatedCities.map((d) => d.code));
   const ask = list.filter((e) => !(e.key in lists) && (all || e.key.length === 2 || e.key.startsWith('lm:') || designated.has(e.key)));
   if (ask.length) {
     if (!BACKUP_KEY) throw new Error('set AUDIO_BACKUP_KEY (and AUDIO_BACKUP_URL)');
-    const base = BACKUP || 'https://audiov2.animecards.site/audio/list';
     let failed = 0;
     await pool(ask, 2, async (e) => {
       const [term, reading] = e.terms[0];
-      const u = new URL(base);
+      const u = new URL(TTS_LIST);
       u.searchParams.set('term', term);
       u.searchParams.set('reading', reading);
       u.searchParams.set('apiKey', BACKUP_KEY);
@@ -437,8 +447,9 @@ async function pitch() {
     });
     fs.writeFileSync(LISTS, JSON.stringify(lists));
     console.log(`list API: ${ask.length} asked, ${failed} failed`);
+    if (failed) process.exitCode = 1;
   }
-  const out = {};
+  const out = readJson(path.join(work, 'pitch.json'), {});
   const by = {};
   for (const e of list) {
     const [, reading] = e.terms[0];
@@ -450,27 +461,27 @@ async function pitch() {
     by[a.src] = (by[a.src] ?? 0) + 1;
   }
   fs.writeFileSync(path.join(work, 'pitch.json'), JSON.stringify(out, null, 1));
-  console.log(`accents from dictionaries: ${Object.keys(out).length}/${list.length}`, by);
+  console.log(`dictionary accents found for ${Object.values(by).reduce((a, b) => a + b, 0)}/${list.length} places checked`, by);
 }
 
 /** One TTS clip per place for the public site: dictionary accent when known, otherwise the TTS default. */
 async function tts() {
-  if (!BACKUP_KEY) throw new Error('set AUDIO_BACKUP_KEY');
-  const OUT = path.join(ROOT, 'public/tts');
-  fs.mkdirSync(OUT, { recursive: true });
-  const indexFile = path.join(ROOT, 'public/data/tts.json');
+  fs.mkdirSync(ttsDir, { recursive: true });
   const stateFile = path.join(ROOT, 'scripts/tts-pitch.json');
   const index = readJson(indexFile, {});
   const state = readJson(stateFile, {}); // key → { p: pitch param ('' = default), src }
   const accents = readJson(path.join(work, 'pitch.json'), {});
   const list = entries();
-  const want = (e) => { const a = accents[e.key]; return !a ? '' : a.p ?? pitchParam(e.terms[0][1], a.n); };
-  const todo = list.filter((e) => !index[e.key] || !fs.existsSync(path.join(OUT, index[e.key])) || state[e.key]?.p !== want(e));
+  // A new or partial work directory must never erase a previously verified accent.
+  const want = (e) => { const a = accents[e.key]; return !a ? state[e.key]?.p ?? '' : a.p ?? pitchParam(e.terms[0][1], a.n); };
+  const todo = list.filter((e) => missing(index, e.key) || (!flags.includes('--missing') && state[e.key]?.p !== want(e)));
   console.log(`${todo.length} clips to make (${list.length - todo.length} up to date)`);
-  if (flags.includes('--dry')) return;
+  if (flags.includes('--dry') || !todo.length) return;
+  if (!BACKUP_KEY) throw new Error('set AUDIO_BACKUP_KEY');
   const limit = Number(flags.find((f) => f.startsWith('--limit='))?.slice(8)) || Infinity;
   if (todo.length > limit) todo.length = limit;
-  const base = (BACKUP || 'https://audiov2.animecards.site/audio/list').replace(/\/list.*$/, '/tts');
+  const base = TTS_LIST.replace(/\/list.*$/, '/tts');
+  const { decodeClip } = await import('./tts-audio.mjs');
   let ok = 0, failed = 0, stop = '';
   const flush = () => {
     fs.writeFileSync(indexFile, JSON.stringify(index));
@@ -487,22 +498,21 @@ async function tts() {
     u.searchParams.set('apiKey', BACKUP_KEY);
     for (let i = 0; i < 4; i++) {
       try {
-        const r = await fetch(u);
-        if (r.status === 429) { await sleep(4000 * (i + 1)); continue; }
+        const r = await fetch(u, { signal: AbortSignal.timeout(30000), redirect: 'error' });
+        if (r.status === 429 && i < 3) { await sleep(4000 * (i + 1)); continue; }
         if (!r.ok) {
           const msg = (await r.text().catch(() => '')).slice(0, 200);
           // out of quota: stop at once instead of retrying (every retry would be refused too)
-          if (/limit|quota|key not found/i.test(msg)) { stop = msg; return; }
-          throw new Error(`HTTP ${r.status} ${msg}`);
+          if ([401, 403].includes(r.status) || /limit|quota|key not found/i.test(msg)) { stop = 'authentication or quota error (HTTP ' + r.status + ')'; return; }
+          throw new Error('HTTP ' + r.status);
         }
         const buf = Buffer.from(await r.arrayBuffer());
         if (buf.length < 500) throw new Error('too small');
-        const head = buf.subarray(0, 4).toString('latin1');
-        const ext = head === 'OggS' ? 'ogg' : head === 'RIFF' ? 'wav' : 'mp3';
-        const name = e.key.replace(':', '-') + '.' + ext;
-        fs.writeFileSync(path.join(OUT, name), buf);
+        await decodeClip(buf);
+        const name = e.key.replace(':', '-') + '.mp3';
+        fs.writeFileSync(path.join(ttsDir, name), buf);
         index[e.key] = name;
-        state[e.key] = p ? { p, src: accents[e.key].label } : { p: '' };
+        state[e.key] = p ? { p, src: accents[e.key]?.label ?? state[e.key]?.src } : { p: '' };
         if (++ok % 50 === 0) flush();
         break;
       } catch (err) {
@@ -515,6 +525,7 @@ async function tts() {
   flush();
   if (stop) console.warn(`stopped: the TTS server said ${stop}`);
   console.log(`tts: ${ok} made, ${failed} failed, ${Object.keys(index).length}/${list.length} places have a clip`);
+  if (stop || failed || ok !== todo.length) process.exitCode = 1;
 }
 
 if (cmd === 'pitch') await pitch();

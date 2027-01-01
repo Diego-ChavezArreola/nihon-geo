@@ -1,9 +1,10 @@
-// Pronunciation playback: recordings from the local audio server (NHK / JapanesePod101 / Forvo …) when available,
-// otherwise Japanese TTS reading the hiragana (so the reading is always the correct one).
-import { db } from './data';
-import { config } from './config';
+// Public pronunciations use pre-generated clips. The device voice requires explicit opt-in.
+import { db } from './data.ts';
+import { config } from './config.ts';
 
 let current: HTMLAudioElement | null = null;
+let ticket = 0;
+let utterance: SpeechSynthesisUtterance | null = null;
 let voice: SpeechSynthesisVoice | null | undefined;
 
 function pickVoice(): SpeechSynthesisVoice | null {
@@ -29,21 +30,26 @@ export function hasRecording(key: string): boolean {
 }
 
 export function stopVoice(): void {
+  ticket++; // also invalidate any pending custom-server lookup
   current?.pause();
   current = null;
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (utterance) {
+    utterance = null;
+    speechSynthesis.cancel();
+  }
 }
 
-function tts(kana: string): boolean {
-  if (!config.ttsFallback || !config.browserVoice || !('speechSynthesis' in window) || !kana) return false;
+function browserVoice(kana: string): void {
+  if (!config.browserVoiceOptIn || !config.ttsFallback || config.voiceVolume <= 0 || !('speechSynthesis' in window) || !kana) return;
   if (voice === undefined) voice = pickVoice();
   const u = new SpeechSynthesisUtterance(kana);
   u.lang = 'ja-JP';
   u.rate = 0.9;
   u.volume = Math.min(1, config.voiceVolume);
   if (voice) u.voice = voice;
+  utterance = u;
+  u.onend = u.onerror = () => { if (utterance === u) utterance = null; };
   speechSynthesis.speak(u);
-  return true;
 }
 
 // ---------------------------------------------------------------- your own audio server
@@ -89,35 +95,42 @@ async function fromSource(key: string, kana: string): Promise<string | null> {
   return null;
 }
 
-let ticket = 0;
-function play(src: string, kana: string): void {
+function play(src: string, gain: number, fallback: () => void): void {
   const a = new Audio(src);
-  a.volume = Math.min(1, config.voiceVolume);
+  a.volume = Math.min(1, config.voiceVolume) * gain;
   current = a;
-  // stopping a clip that is still loading also rejects play(); only a clip that is still wanted falls back
-  a.play().catch(() => { if (current === a) tts(kana); });
+  const failed = () => {
+    // A media error and a rejected play() can both fire for one failure.
+    if (current !== a) return;
+    current = null;
+    fallback();
+  };
+  a.onerror = failed;
+  a.onended = () => { if (current === a) current = null; };
+  void a.play().catch(failed);
 }
 
-/** Synthesized voice when there is no recording: the bundled high-quality TTS clip (accent from a dictionary
- *  where one lists the place), else the browser's own Japanese voice reading the kana. */
 function synth(key: string, kana: string): void {
+  if (!config.ttsFallback || config.voiceVolume <= 0) return;
   const clip = db.tts[key];
-  if (clip && config.ttsFallback) play('tts/' + clip, kana);
-  else tts(kana);
+  if (!clip) return browserVoice(kana);
+  const gain = db.ttsGain[key];
+  // A missing level file should never cause a sudden jump to full volume.
+  play('tts/' + clip, gain > 0 && gain <= 1 ? gain : 0.4, () => browserVoice(kana));
 }
 
 /** Play the pronunciation of a place. `key` = prefecture / municipality code or "lm:<landmark id>".
- *  Order: bundled recording → your own audio server → bundled TTS clip → browser TTS of the kana. */
+ *  Order: local recording → custom server → bundled clip → optional browser voice. */
 export function speak(key: string, kana: string): void {
   stopVoice();
-  const t = ++ticket;
+  const t = ticket;
   if (config.voiceVolume <= 0) return;
   const file = db.audio[key];
-  if (file) return play('audio/' + file, kana);
+  if (file) return play('audio/' + file, 1, () => synth(key, kana));
   if (!config.audioSource.trim()) { synth(key, kana); return; }
   void fromSource(key, kana).then((url) => {
-    if (t !== ticket) return; // another place was played meanwhile
-    if (url) play(url, kana);
+    if (t !== ticket || config.voiceVolume <= 0) return;
+    if (url) play(url, 1, () => synth(key, kana));
     else synth(key, kana);
   });
 }
