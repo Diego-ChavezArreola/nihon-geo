@@ -2,6 +2,10 @@
 
 Every version that reached main (the live site). Newest first.
 
+## v1.4.1 — 2027-01-01
+
+- Bundle all 2,096 pronunciations, balance their volume and make browser speech opt-in
+
 ## v1.4.0 — 2027-01-01
 
 - Settings: the browser's own voice can be turned off
