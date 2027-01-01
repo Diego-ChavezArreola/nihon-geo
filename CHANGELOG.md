@@ -2,6 +2,14 @@
 
 Every version that reached main (the live site). Newest first.
 
+## v1.4.0 — 2027-01-01
+
+- Settings: the browser's own voice can be turned off
+- Pronunciation: stopping a clip that is still loading no longer reads the old name aloud
+- Screen readers hear each question and whether the answer was right
+- Keyboard access: tab reaches every button outside a quiz, and focus survives redraws
+- Unit tests for the kana input and theme colour maths (npm test)
+
 ## v1.3.0 — 2026-12-24
 
 - All 217 themes retuned for readable text, borders and maps; the old colours are a switch away
