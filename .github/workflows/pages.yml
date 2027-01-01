@@ -26,7 +26,15 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run check:audio
-      - run: npm run build
+      - name: Build with the Firebase web key
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+        run: |
+          if [ -z "$VITE_FIREBASE_API_KEY" ]; then
+            echo "::error::Set the VITE_FIREBASE_API_KEY repository secret before deploying."
+            exit 1
+          fi
+          npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

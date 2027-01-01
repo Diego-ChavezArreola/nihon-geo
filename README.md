@@ -76,9 +76,10 @@ Firebase（無料枠）を使う。設定手順：
 1. [Firebase コンソール](https://console.firebase.google.com/) でプロジェクトを作成
 2. Authentication → ログイン方法で「メール / パスワード」と「Google」を有効にし、承認済みドメインにサイトのドメイン（例：`diego-chavezarreola.github.io`）を追加
 3. Firestore Database を作成し、ルールに `firestore.rules` の内容を貼る（ルールを変えたら貼り直す）
-4. プロジェクトの設定 → ウェブアプリを追加し、表示された `apiKey`・`authDomain`・`projectId`・`appId` を `src/firebase-config.ts` に書く（公開して問題ない値）
+4. プロジェクトの設定 → ウェブアプリを追加し、表示された `authDomain`・`projectId`・`appId` を `src/firebase-config.ts` に書く
+5. ウェブ用の `apiKey` は、ローカルでは Git 管理外の `.env.local` に、Pages ではリポジトリの Actions シークレットに `VITE_FIREBASE_API_KEY` として設定する
 
-`apiKey` が空のあいだは、ログインとランキングは表示だけで動かない。
+キーが未設定の場合、ローカルではログインとランキングは無効になり、Pages のビルドは停止する。Vite が公開用 JavaScript にキーを埋め込むため、Google Cloud で[使用する Firebase API とサイトに制限](https://firebase.google.com/docs/projects/api-keys?hl=ja)する。サーバー用の秘密情報は `VITE_` 変数に入れない。
 
 ## データ（すべて `public/data` に作成済み）
 
