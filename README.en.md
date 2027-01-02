@@ -128,6 +128,8 @@ npm run data:videos
 
 The map is drawn with WebGL2. Polygons are triangulated with earcut in background Web Workers (`src/meshworker.ts`), so opening a map or zooming into detail never freezes the page, and the overview meshes are built while the home screen is showing. Meshes are uploaded per prefecture, so a frame is a handful of draw calls. The whole-country view uses the 800 m overview geometry: about 49k triangles for all 1,741 municipalities, down from 338k. Only prefectures in or near the view get finer geometry. A Canvas 2D renderer takes over if WebGL2 isn't available. If the browser runs without hardware acceleration, the app shows a notice explaining how to turn it on (Chrome: Settings → System).
 
+<a href="https://www.buymeacoffee.com/bakerjp"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>
+
 ## Credits
 
 The themes (187), click sounds and error sounds come from [monkeytype](https://github.com/monkeytypegame/monkeytype) (GPL-3.0). Icons are from Lucide (ISC), romaji conversion uses WanaKana (MIT), and fonts are served through Fontsource (OFL).

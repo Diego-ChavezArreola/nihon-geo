@@ -147,6 +147,8 @@ WIKI_CONTACT="you@example.com" npm run data:layers:wiki -- <workdir>
 
 地図は WebGL2 で描画。ポリゴンはバックグラウンドの Web Worker（`src/meshworker.ts`）で earcut により三角形分割するので、地図を開いたり拡大したりしても画面が固まらない。全体表示用のメッシュはホーム画面の間に作っておく。メッシュは都道府県ごとに GPU に送るので、1 フレームの描画命令は数回だけ。全国表示は約 800 m の粗い形を使い、1,741 市区町村で約 4.9 万三角形（元は 33.8 万）。表示範囲とその近くの県だけ細かい形に切り替える。WebGL2 が使えないときは Canvas 2D で描画。ハードウェアアクセラレーションが無効なブラウザでは、オンにする方法を案内する（Chrome：設定 → システム）。
 
+<a href="https://www.buymeacoffee.com/bakerjp"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>
+
 ## クレジット
 
 テーマ（187 種）・クリック音・エラー音は [monkeytype](https://github.com/monkeytypegame/monkeytype)（GPL-3.0）より。アイコンは Lucide（ISC）、ローマ字変換は WanaKana（MIT）、フォントは Fontsource（OFL）経由。GeoGuessr のマップ地点は Sumomo さんの「市町村学習用マップ」より。
